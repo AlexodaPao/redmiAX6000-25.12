@@ -56,4 +56,11 @@ if [ ! -d package/hostupdater ]; then
 		{ echo "!! hostupdater crontab 去重补丁失败"; exit 1; }
 fi
 
+# ---------------------------------------------------------------------------
+# 4) 修正第三方包的 postinst：构建镜像时它们在编译机宿主根下执行，会报错甚至
+#    直接中断 package/install（updns 就是这样失败的）。详见脚本注释。
+# ---------------------------------------------------------------------------
+python3 "$GITHUB_WORKSPACE/scripts/patch-postinst.py" \
+	package/updns/Makefile package/hostupdater/Makefile
+
 echo "==> diy-part1: 完成"
