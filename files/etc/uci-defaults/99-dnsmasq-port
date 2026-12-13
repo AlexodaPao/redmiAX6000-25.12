@@ -1,0 +1,20 @@
+#!/bin/sh
+#
+# updns 要独占 53 端口作 DNS，dnsmasq 必须让位（只留 DHCP 功能）。
+# 现网就是这个状态：/etc/config/dhcp 里 dnsmasq 的 port 为 0。
+#
+# 不直接覆盖 /etc/config/dhcp 整份文件（里面还有租约、静态分配等），只改端口。
+#
+
+[ -f /etc/config/updns ] || exit 0
+
+[ "$(uci -q get updns.general.enabled)" = "1" ] || exit 0
+
+port="$(uci -q get updns.general.port)"
+[ -n "$port" ] || port=53
+[ "$port" = "53" ] || exit 0
+
+uci -q set dhcp.@dnsmasq[0].port='0'
+uci -q commit dhcp
+
+exit 0

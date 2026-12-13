@@ -1,0 +1,21 @@
+#!/bin/sh
+#
+# HNAT 连接速率绑定阈值（fastpath_mh_bind_rate）
+#
+# 背景：turboacc 的默认值是 30，eqos 启动时会把它改成 5（HNAT_BIND_THRESHOLD）
+# 并写进内核。开机顺序是 eqos(START=50) 先于 turboacc(START=90)，逻辑上能自洽；
+# 但首次启动如果 eqos 失败（HNAT debugfs 还没就绪），turboacc 会按 30 固化下来。
+#
+# /etc/config/turboacc 里已经直接写了 5，这里只是首启时再兜一次底。
+#
+
+[ -f /etc/config/turboacc ] || exit 0
+
+[ "$(uci -q get turboacc.config.fastpath)" = "mediatek_hnat" ] || exit 0
+
+[ "$(uci -q get turboacc.config.fastpath_mh_bind_rate)" = "5" ] && exit 0
+
+uci -q set turboacc.config.fastpath_mh_bind_rate='5'
+uci -q commit turboacc
+
+exit 0

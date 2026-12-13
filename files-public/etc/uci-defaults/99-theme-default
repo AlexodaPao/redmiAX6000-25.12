@@ -1,0 +1,14 @@
+#!/bin/sh
+#
+# 对外发布固件：只把 Smartisan 设为默认主题。
+# luci-theme-smartisan 自带的 uci-defaults 只注册主题，不改 mediaurlbase。
+#
+
+[ -d /www/luci-static/smartisan ] || exit 0
+
+uci -q set luci.main.mediaurlbase='/luci-static/smartisan'
+uci -q commit luci
+
+rm -rf /tmp/luci-indexcache /tmp/luci-indexcache.* /tmp/luci-modulecache
+
+exit 0
