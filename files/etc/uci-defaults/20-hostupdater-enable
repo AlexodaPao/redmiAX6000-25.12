@@ -12,5 +12,6 @@ mkdir -p /etc/hostupdater/backup
 [ -f /etc/hostupdater/backup/hosts.original ] || cp -f /etc/hosts /etc/hostupdater/backup/hosts.original
 
 /etc/init.d/hostupdater enable
+/etc/init.d/hostupdater start
 
 exit 0

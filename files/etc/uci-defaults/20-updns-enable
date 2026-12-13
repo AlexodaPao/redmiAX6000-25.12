@@ -1,0 +1,20 @@
+#!/bin/sh
+#
+# updns 包的 postinst 在镜像构建阶段（IPKG_INSTROOT 非空时）会把自己 disable，
+# 目的是防止首次启动就和 dnsmasq 抢 53 端口。
+#
+# 本固件里 updns 已经预置好配置，且 10-dnsmasq-port 已让 dnsmasq 让出 DNS，
+# 需要它开机就工作，否则整机没有 DNS。
+#
+# 注意：rcS 的 /etc/rc.d/S* 列表在 boot 最开始就已展开，这里新建的启动链接
+# 本次启动不生效，所以除了 enable 还要直接 start 一次。
+#
+
+[ -f /etc/init.d/updns ] || exit 0
+
+[ "$(uci -q get updns.general.enabled)" = "1" ] || exit 0
+
+/etc/init.d/updns enable
+/etc/init.d/updns start
+
+exit 0
