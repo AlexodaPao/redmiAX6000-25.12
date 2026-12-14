@@ -1,0 +1,4 @@
+config eqos 'config'
+	option enabled '1'
+	option download '355'
+	option upload '55'

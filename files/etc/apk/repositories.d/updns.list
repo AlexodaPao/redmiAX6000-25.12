@@ -1,3 +1,0 @@
-# updns（道岔 DNS）官方软件源，OpenWrt 25.12 / aarch64_cortex-a53
-# 公钥: /etc/apk/keys/updns.pem（sha256 27ffe5d3...）
-https://downloads.garinasset.com/updns/openwrt/25.12/aarch64_cortex-a53/packages.adb

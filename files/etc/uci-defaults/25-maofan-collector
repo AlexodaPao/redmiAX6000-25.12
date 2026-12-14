@@ -1,0 +1,12 @@
+#!/bin/sh
+#
+# MaoFan 仪表盘需要 maofan-collector 这个后台采集进程。
+# 它的 postinst 在镜像构建阶段不会真跑到目标机上，这里首次启动时补上。
+#
+
+[ -x /etc/init.d/maofan-collector ] || exit 0
+
+/etc/init.d/maofan-collector enable
+/etc/init.d/maofan-collector start
+
+exit 0

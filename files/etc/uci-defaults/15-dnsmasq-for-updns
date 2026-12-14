@@ -1,0 +1,27 @@
+#!/bin/sh
+#
+# updns 要独占 53 端口，所以 dnsmasq 的 DNS 必须关掉（port 0）。
+#
+# 关键点：dnsmasq 一旦 port=0 就不会再把自己作为 DNS 服务器写进 DHCP 的 option 6，
+# 客户端拿不到任何 DNS 地址 —— 这正是上一次「DNS 全断」的原因。
+# 所以这里同时在 lan 的 DHCP 里显式下发 option 6 = 192.168.5.1。
+#
+# （files/etc/config/dhcp 里已经按现网写好同样的值，这里只是首启兜底/纠偏。）
+#
+
+[ -f /etc/config/updns ] || exit 0
+
+[ "$(uci -q get updns.general.enabled)" = "1" ] || exit 0
+
+port="$(uci -q get updns.general.port)"
+[ -n "$port" ] || port=53
+[ "$port" = "53" ] || exit 0
+
+uci -q set dhcp.@dnsmasq[0].port='0'
+
+uci -q show dhcp.lan.dhcp_option 2>/dev/null | grep -q '6,192.168.5.1' ||
+	uci -q add_list dhcp.lan.dhcp_option='6,192.168.5.1'
+
+uci -q commit dhcp
+
+exit 0

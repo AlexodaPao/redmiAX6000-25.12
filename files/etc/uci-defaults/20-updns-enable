@@ -1,0 +1,17 @@
+#!/bin/sh
+#
+# updns 包的 postinst 在镜像构建阶段（IPKG_INSTROOT 非空时）会把自己 disable，
+# 而我们在构建期又把它的 postinst 整个跳过了，所以开机自启要在这里补上。
+#
+# 注意：rcS 的 /etc/rc.d/S* 列表在 boot 最开始就已展开，这里新建的启动链接
+# 本次启动不生效，所以除了 enable 还要直接 start 一次。
+#
+
+[ -f /etc/init.d/updns ] || exit 0
+
+[ "$(uci -q get updns.general.enabled)" = "1" ] || exit 0
+
+/etc/init.d/updns enable
+/etc/init.d/updns start
+
+exit 0

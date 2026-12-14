@@ -5,85 +5,83 @@
 
 - 目标：`mediatek/filogic`，`DEVICE_xiaomi_redmi-router-ax6000-mtkuboot`（MTK U-Boot 布局）
 - 包管理器：apk
-- 触发：Actions → `OpenWrt Builder` → `Run workflow`
+- 触发：Actions → 选 workflow → `Run workflow`
 
-## 这一版改了什么
+## 两个固件
 
-1. **不预装 daed**：`luci-app-daed` / `daed` / `daed-geoip` / `daed-geosite` 全部取消选中；
-   它们和 honk 共用的依赖（`ca-bundle`、`kmod-sched-core`、`kmod-sched-bpf`、
-   `kmod-xdp-sockets-diag`、`kmod-veth`、`v2ray-geoip`、`v2ray-geosite`）显式保留，
-   之后想用直接 `apk add daed luci-app-daed` 即可。
-2. **只编译 honk 的依赖**：补上 `curl`、`ip-full`、`sqlite3-cli`、`coreutils-stat`、
-   `kmod-nft-queue`；**honk 本体与 luci-app-honk 都不装**，以后 `apk add` 可装回。
-   内核 `CONFIG_KERNEL_DEBUG_INFO_BTF` 在 `.config` 里已开启，honk 运行时需要它。
-3. **无线与主机名**：`files/etc/config/wireless` 直接带入固定配置
-   （2.4G `Oak's home`、5G `Oak'home`、密码 `Maple123`、信道 8 / 44、HE40+noscan、HE160）；
-   `config_generate` 默认主机名改为 `RedMiAX6000`；默认 LAN `192.168.5.1`。
-   **设备型号字符串不改。**
-4. **软件包增减**：去掉 `luci-app-smartdns`（连同 `smartdns`）；加入 `luci-app-upnp` +
-   `miniupnpd-nftables`。
+| | 自用（Personal） | 对外（Public） |
+|---|---|---|
+| workflow | `openwrt-builder.yml` | `openwrt-builder-public.yml` |
+| 配置 | `.config` | `.config.public` |
+| DIY | `diy-part2.sh` | `diy-part2-public.sh` |
+| 注入文件 | `files/` | 无 |
+| Release 前缀 | `personal-*` | `public-*` |
 
-## updns 与 Smartisan 主题：不编译进固件，改为在「软件包」里自己装
+两个固件**都会**做的（`scripts/patch-build-info.py`）：
 
-固件里已经放好签名公钥、软件源和安装包，刷完机不用再折腾。
+- 默认主机名 `RedMiAX6000`
+- 设备树 `model` → `Xiaomi Redmi Router AX6000`（只改显示，`compatible` 不动）
+- 固件版本 → `ImmortalWrt 25.12-2026.12.15`，LuCI → `LuCI openwrt-25.12-2026.12.15`
+- 编译 `luci-theme-maofan` 并设为默认主题（改的是主题自带 uci-defaults 里的激活行）
+- 不装 daed / honk 本体，但把它们运行所需的依赖全部编进固件，之后 `apk add` 可装回
 
-### updns（道岔 DNS）
+### 自用版额外内容
 
-官方 apk 源已写入 `/etc/apk/repositories.d/updns.list`，公钥在
-`/etc/apk/keys/updns.pem`（sha256 `27ffe5d3…aeb4e`）。
+- `updns` + `luci-app-updns` + 中文包；`files/etc/config/updns` 用的是旧固件那份
+  （10 个上游 + neodev 去广告规则），域名列表改成 `https://neodev.team/domain` 每 24h 自动拉
+- `files/etc/config/dhcp`：dnsmasq `port 0`（DNS 让给 updns）+ **`lan` 里显式
+  `dhcp_option 6,192.168.5.1`**（关键：`port=0` 后 dnsmasq 不再自动把自己当 DNS 下发）
+- `files/etc/config/wireless`：2.4G `Oak's home` / 5G `Oak'home`，`Maple123`，信道 8 / 44
+- `files/etc/config/eqos`（355/55）、`files/etc/config/turboacc`（HNAT + BBR + 绑定阈值 5）
+- MaoFan 仪表盘：`luci-app-maofan` + `maofan-data` + `maofan-stun`
+- 去掉 `smartdns` / `luci-app-smartdns`；加入 `luci-app-upnp` + `miniupnpd-nftables`
+- 默认 LAN `192.168.5.1`
 
-LuCI → 系统 → 软件包 → 刷新列表 → 搜索 `updns`，安装这三个：
+`files/etc/uci-defaults/`：
 
-```
-updns  luci-app-updns  luci-i18n-updns-zh-cn
-```
+| 脚本 | 作用 |
+|---|---|
+| `15-dnsmasq-for-updns` | 兜底确保 dnsmasq port=0 且下发 option 6 |
+| `20-updns-enable` | 首启 enable + start updns |
+| `25-maofan-collector` | 首启 enable + start maofan-collector |
+| `30-turboacc-hnat` | 兜底 HNAT 绑定阈值 = 5 |
 
-命令行等价：
+`files/usr/sbin/updns-guard` + `files/etc/crontabs/root`：开机 3 分钟后检查几次 updns 是否在跑；
+若连续缺失就把 DNS 交还 dnsmasq（port 53、撤掉 option 6），正常则自删 cron 行。
 
-```sh
-apk update && apk add updns luci-app-updns luci-i18n-updns-zh-cn
-```
+### 对外版
 
-> updns 要占用 53 端口。装完在 LuCI 的 updns 页面保存一次配置，它会让 dnsmasq 让出 DNS；
-> 不装它则完全保持系统默认。
-
-### Smartisan 主题
-
-作者只发单个 `.apk`（没有 apk 软件源），所以固件里预置了：
-
-- 公钥：`/etc/apk/keys/androiddeals-smartisan.pem`
-- 安装包：`/etc/apk/local/luci-theme-smartisan-2.2.0-r1.apk`（v2.2.0，22 KB）
-
-两种装法：
-
-```sh
-# 方式一：命令行
-apk add /etc/apk/local/luci-theme-smartisan-2.2.0-r1.apk
-
-# 方式二：LuCI → 系统 → 软件包 → 上传软件包，选这个文件
-```
-
-装完到 LuCI → 系统 → 系统 → 语言和界面，主题里选 **Smartisan** 保存
-（默认主题仍是 bootstrap，不会被强行改掉）。
+只做上面「两个固件都会做的」四项。**不注入任何配置、不加软件源、不改任何服务默认值**；
+保持上游的 LAN `192.168.1.1`、出厂 Wi-Fi、smartdns 等原样。
 
 ## 目录
 
 ```
-.config                    编译配置
-diy-part1.sh               自定义 feeds（当前为空，保留模板示例）
-diy-part2.sh               默认 LAN 地址 / 主机名
-files/                     注入固件的文件
-  etc/config/wireless        固定无线配置
-  etc/apk/keys/*.pem         updns / Smartisan 主题公钥
-  etc/apk/repositories.d/updns.list   updns 官方软件源
-  etc/apk/local/*.apk        Smartisan 主题安装包
+.config / .config.public   两份编译配置
+diy-part1.sh               公共：MaoFan 四件套 + updns 两个包
+diy-part2.sh               自用：LAN 地址 + 身份信息
+diy-part2-public.sh        对外：仅身份信息
+files/                     自用固件注入的配置 / 脚本
+scripts/
+  patch-updns.py           updns 包源码改为按 commit 拉 GitHub
+  patch-postinst.py        updns postinst 在镜像构建阶段跳过
+  patch-build-info.py      主机名 / 型号 / 固件版本 / LuCI 版本
 ```
+
+## 已知坑
+
+- 这套 mt798x 固件里 `libiwinfo` 是带 MTK 后端的定制版（`/rom/usr/lib/libiwinfo.so.20230701`）。
+  **不要**在 LuCI 软件包里升级它，也不要点全量升级：官方源的同名包没有 mtk 后端，
+  升上去之后「状态 → 无线」会显示 `Generic unknown` / `? GHz` / `无线未关联`。
+  误升了从 `/rom` 拷回来即可。
+- updns 的 postinst 在编译机宿主根下执行会 `exit 1` 中断打包，所以构建期被跳过，
+  真机上的 enable/start 由 `files/etc/uci-defaults/20-updns-enable` 完成。
 
 ## Credits
 
 - [P3TERX/Actions-OpenWrt](https://github.com/P3TERX/Actions-OpenWrt)
+- [huladabang/luci-theme-maofan](https://github.com/huladabang/luci-theme-maofan)
 - [garinasset/updns](https://github.com/garinasset/updns)
-- [AndroidDeals/luci-theme-smartisan](https://github.com/AndroidDeals/luci-theme-smartisan)
 - [szwjp/luci-app-honk](https://github.com/szwjp/luci-app-honk)
 
 ## License
