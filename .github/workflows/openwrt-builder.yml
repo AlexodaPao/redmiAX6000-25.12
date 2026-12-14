@@ -1,8 +1,8 @@
 #
 # https://github.com/P3TERX/Actions-OpenWrt
 #
-# File: .github/workflows/openwrt-builder.yml
-# Description: Build OpenWrt using GitHub Actions —— 自用固件（含全部改动）
+# File: .github/workflows/openwrt-bulder.yml
+# Description: Build OpenWrt using GitHub Actions
 #
 # Copyright (c) 2019-2024 P3TERX <https://p3terx.com>
 #
@@ -10,7 +10,7 @@
 # See /LICENSE for more information.
 #
 
-name: OpenWrt Builder (Personal)
+name: OpenWrt Builder
 
 on:
   repository_dispatch:
@@ -23,8 +23,6 @@ env:
   CONFIG_FILE: .config
   DIY_P1_SH: diy-part1.sh
   DIY_P2_SH: diy-part2.sh
-  CUSTOM_FILES: files
-  RELEASE_PREFIX: personal
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
   UPLOAD_RELEASE: true
@@ -74,7 +72,7 @@ jobs:
 
     - name: Load custom configuration
       run: |
-        if [ -d "$CUSTOM_FILES" ]; then cp -a "$CUSTOM_FILES" openwrt/files; fi
+        [ -e files ] && mv files openwrt/files
         [ -e $CONFIG_FILE ] && mv $CONFIG_FILE openwrt/.config
         chmod +x $DIY_P2_SH
         cd openwrt
@@ -108,7 +106,7 @@ jobs:
       uses: actions/upload-artifact@main
       if: steps.compile.outputs.status == 'success' && env.UPLOAD_BIN_DIR == 'true'
       with:
-        name: OpenWrt_bin_${{ env.RELEASE_PREFIX }}${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+        name: OpenWrt_bin${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: openwrt/bin
 
     - name: Organize files
@@ -124,16 +122,18 @@ jobs:
       uses: actions/upload-artifact@main
       if: steps.organize.outputs.status == 'success' && !cancelled()
       with:
-        name: OpenWrt_firmware_${{ env.RELEASE_PREFIX }}${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
+        name: OpenWrt_firmware${{ env.DEVICE_NAME }}${{ env.FILE_DATE }}
         path: ${{ env.FIRMWARE }}
 
     - name: Generate release tag
       id: tag
       if: env.UPLOAD_RELEASE == 'true' && !cancelled()
       run: |
-        echo "release_tag=${RELEASE_PREFIX}-$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
+        echo "release_tag=$(date +"%Y.%m.%d-%H%M")" >> $GITHUB_OUTPUT
         touch release.txt
-        echo "自用固件：Smartisan 主题、updns、去 daed、honk 依赖、Wi-Fi/主机名/型号、eqos/turboacc/hostupdater 设置。" >> release.txt
+        echo "不预装 luci-app-daed（依赖保留，可后装）；已编译 luci-app-honk 依赖；去掉 smartdns，加入 UPnP。" >> release.txt
+        echo "Wi-Fi 默认 Oak's home / Oak'home（Maple123，信道 8 / 44）；主机名 RedMiAX6000。" >> release.txt
+        echo "updns 与 Smartisan 主题未编译进固件，已在「软件包」中提供安装入口（见 README）。" >> release.txt
         echo "status=success" >> $GITHUB_OUTPUT
 
     - name: Upload firmware to release
@@ -156,7 +156,7 @@ jobs:
       uses: dev-drprasad/delete-older-releases@master
       if: env.UPLOAD_RELEASE == 'true' && !cancelled()
       with:
-        keep_latest: 5
+        keep_latest: 3
         delete_tags: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
