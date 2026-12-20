@@ -22,7 +22,7 @@ config dnsmasq
 	list address '/update.ppbox.cp61.ott.cibntv.net/#'
 	list address '/file.ott.cp61.ott.cibntv.net/#'
 	list address '/smartplugconnect.phicomm.com/122.114.98.95'
-	option port '0'
+	list server '127.0.0.1#153'
 
 config dhcp 'lan'
 	option interface 'lan'
@@ -35,7 +35,6 @@ config dhcp 'lan'
 	option ra_slaac '1'
 	option max_preferred_lifetime '2700'
 	option max_valid_lifetime '5400'
-	list dhcp_option '6,192.168.5.1'
 
 config dhcp 'wan'
 	option interface 'wan'

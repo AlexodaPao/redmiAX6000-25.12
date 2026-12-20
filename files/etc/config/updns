@@ -1,7 +1,7 @@
 
 config updns 'general'
 	option enabled '1'
-	option port '53'
+	option port '153'
 	option use_local_resolv '0'
 	option query_strategy '0'
 	option cache_enabled '1'
@@ -24,6 +24,12 @@ config upstream
 config upstream
 	option name '湖北联通DNS-IPV6'
 	option address '2408:8888::8'
+	option protocol 'udp'
+	option timeout '5'
+
+config upstream
+	option name 'Tencent-UDP'
+	option address '119.29.29.29'
 	option protocol 'udp'
 	option timeout '5'
 
@@ -75,15 +81,33 @@ config upstream
 	option protocol 'udp'
 	option timeout '5'
 
+config upstream
+	option name 'Cloudflare-DoH'
+	option address 'https://one.one.one.one/dns-query'
+	option protocol 'doh'
+	option timeout '5'
+
 config domainlist
 	option name 'neodev广告列表'
-	option file '/etc/updns/domainlists/domain'
 	option url 'https://neodev.team/domain'
-	option update_interval '24'
+	option file '/etc/updns/domainlists/domain'
+	option update_interval '2'
 
 config rule
 	option name 'neodev去广告'
 	option domain_match '1'
 	list domain_lists 'neodev广告列表'
 	option action 'zeroip'
+
+config domainlist
+	option name '本地屏蔽'
+	option file '/etc/updns/domainlists/domain-block.list'
+
+config rule
+	option name '本地屏蔽'
+	option domain_match '1'
+	option action 'ipv4+ipv6'
+	list domain_lists '本地屏蔽'
+	option add_upstream_ips '0'
+	list upstreams '湖北联通DNS'
 

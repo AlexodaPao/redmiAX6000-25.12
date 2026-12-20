@@ -25,7 +25,7 @@ DROP = [
 GIT_SRC = (
     'PKG_SOURCE_PROTO:=git\n'
     'PKG_SOURCE_URL:=https://github.com/garinasset/updns.git\n'
-    'PKG_SOURCE_VERSION:=309b8e27d3ec5f382f79e8f6e74d05d93258eacd\n'
+    'PKG_SOURCE_VERSION:=bc63e5c9eaab7f86298c92c323c34c3711088d94\n'
     'PKG_MIRROR_HASH:=skip\n'
 )
 

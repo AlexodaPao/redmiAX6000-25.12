@@ -1,12 +1,11 @@
 #!/bin/sh
 #
-# updns 要独占 53 端口，所以 dnsmasq 的 DNS 必须关掉（port 0）。
+# updns 以 153 端口运行，作为 dnsmasq 的上游（upstream 模式）：
+#   - dnsmasq 保持 53 不动（port 不能是 0），自己照常给客户端下发 DNS
+#   - 把 127.0.0.1#153 加进 dnsmasq 的 server 列表
+# 这样即使 updns 没起来，dnsmasq 还有 WAN 的 DNS 兜底，不会全屋断 DNS。
 #
-# 关键点：dnsmasq 一旦 port=0 就不会再把自己作为 DNS 服务器写进 DHCP 的 option 6，
-# 客户端拿不到任何 DNS 地址 —— 这正是上一次「DNS 全断」的原因。
-# 所以这里同时在 lan 的 DHCP 里显式下发 option 6 = 192.168.5.1。
-#
-# （files/etc/config/dhcp 里已经按现网写好同样的值，这里只是首启兜底/纠偏。）
+# files/etc/config/dhcp 已经按这个状态写好，这里只是首启兜底/纠偏。
 #
 
 [ -f /etc/config/updns ] || exit 0
@@ -14,13 +13,15 @@
 [ "$(uci -q get updns.general.enabled)" = "1" ] || exit 0
 
 port="$(uci -q get updns.general.port)"
-[ -n "$port" ] || port=53
-[ "$port" = "53" ] || exit 0
+[ -n "$port" ] || port=153
+[ "$port" = "153" ] || exit 0
 
-uci -q set dhcp.@dnsmasq[0].port='0'
+if [ "$(uci -q get dhcp.@dnsmasq[0].port)" = "0" ]; then
+	uci -q delete dhcp.@dnsmasq[0].port
+fi
 
-uci -q show dhcp.lan.dhcp_option 2>/dev/null | grep -q '6,192.168.5.1' ||
-	uci -q add_list dhcp.lan.dhcp_option='6,192.168.5.1'
+uci -q show dhcp.@dnsmasq[0].server 2>/dev/null | grep -q '127.0.0.1#153' ||
+	uci -q add_list dhcp.@dnsmasq[0].server='127.0.0.1#153'
 
 uci -q commit dhcp
 

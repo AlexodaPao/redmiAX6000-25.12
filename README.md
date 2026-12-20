@@ -21,33 +21,33 @@
 
 - 默认主机名 `RedMiAX6000`
 - 设备树 `model` → `Xiaomi Redmi Router AX6000`（只改显示，`compatible` 不动）
-- 固件版本 → `ImmortalWrt 25.12-2026.12.15`，LuCI → `LuCI openwrt-25.12-2026.12.15`
+- 固件版本 → `ImmortalWrt 25.12-<构建当天日期>`，LuCI → `LuCI openwrt-25.12-<构建当天日期>`
+  （日期在构建时取 Asia/Shanghai 当天，格式 `YYYY.MM.DD`，无需手改）
 - 编译 `luci-theme-maofan` 并设为默认主题（改的是主题自带 uci-defaults 里的激活行）
 - 不装 daed / honk 本体，但把它们运行所需的依赖全部编进固件，之后 `apk add` 可装回
 
 ### 自用版额外内容
 
-- `updns` + `luci-app-updns` + 中文包；`files/etc/config/updns` 用的是旧固件那份
-  （10 个上游 + neodev 去广告规则），域名列表改成 `https://neodev.team/domain` 每 24h 自动拉
-- `files/etc/config/dhcp`：dnsmasq `port 0`（DNS 让给 updns）+ **`lan` 里显式
-  `dhcp_option 6,192.168.5.1`**（关键：`port=0` 后 dnsmasq 不再自动把自己当 DNS 下发）
+- `updns` + `luci-app-updns` + 中文包；`files/etc/config/updns` 是现网那份新配置
+  （13 个上游 + neodev 去广告 + 本地屏蔽规则），`port 153` 作为 **dnsmasq 的上游**运行；
+  neodev 列表走 `https://neodev.team/domain` 每 2h 自动拉；本地屏蔽列表
+  `files/etc/updns/domainlists/domain-block.list` 随固件带入
+- `files/etc/config/dhcp`：dnsmasq 保持正常 53 端口，`list server '127.0.0.1#153'` 转发给 updns；
+  这样 updns 挂了 dnsmasq 还能用 WAN DNS 兜底，不会全屋断 DNS
 - `files/etc/config/wireless`：2.4G `Oak's home` / 5G `Oak'home`，`Maple123`，信道 8 / 44
 - `files/etc/config/eqos`（355/55）、`files/etc/config/turboacc`（HNAT + BBR + 绑定阈值 5）
 - MaoFan 仪表盘：`luci-app-maofan` + `maofan-data` + `maofan-stun`
-- 去掉 `smartdns` / `luci-app-smartdns`；加入 `luci-app-upnp` + `miniupnpd-nftables`
+- 去掉 `smartdns` / `luci-app-smartdns`（UPnP 已去掉，NAT1 下用不上）
 - 默认 LAN `192.168.5.1`
 
 `files/etc/uci-defaults/`：
 
 | 脚本 | 作用 |
 |---|---|
-| `15-dnsmasq-for-updns` | 兜底确保 dnsmasq port=0 且下发 option 6 |
+| `15-dnsmasq-for-updns` | 兜底确保 dnsmasq 端口非 0 且含 `127.0.0.1#153` |
 | `20-updns-enable` | 首启 enable + start updns |
 | `25-maofan-collector` | 首启 enable + start maofan-collector |
 | `30-turboacc-hnat` | 兜底 HNAT 绑定阈值 = 5 |
-
-`files/usr/sbin/updns-guard` + `files/etc/crontabs/root`：开机 3 分钟后检查几次 updns 是否在跑；
-若连续缺失就把 DNS 交还 dnsmasq（port 53、撤掉 option 6），正常则自删 cron 行。
 
 ### 对外版
 

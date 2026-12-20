@@ -8,19 +8,22 @@
   1. package/base-files/files/bin/config_generate  默认主机名 ImmortalWrt -> RedMiAX6000
   2. target/.../dts-ext/mt7986a-xiaomi-redmi-router-ax6000-mtkuboot.dts
         model 去掉 "(MTK U-Boot layout)" 后缀 -> Xiaomi Redmi Router AX6000
-  3. include/version.mk          VERSION_NUMBER 25.12-SNAPSHOT -> 25.12-2026.12.15
+  3. include/version.mk          VERSION_NUMBER 25.12-SNAPSHOT -> 25.12-<构建日期>
                                   VERSION_CODE 置空（描述里不再带 r38704-xxxx）
   4. base-files/openwrt_release  DISTRIB_DESCRIPTION 去掉 %C，避免尾部空格
   5. feeds/luci luci-base/src/Makefile 生成的 version.uc 固定为
-        branch='LuCI openwrt-25.12-2026.12.15', revision=''
+        branch='LuCI openwrt-25.12-<构建日期>', revision=''
 """
 
+import datetime
 import io
 import re
 import sys
 
-FW_VERSION = '25.12-2026.12.15'
-LUCI_BRANCH = 'LuCI openwrt-25.12-2026.12.15'
+# 版本号里的日期取构建当天（workflow 已把 TZ 设为 Asia/Shanghai）
+BUILD_DATE = datetime.date.today().strftime('%Y.%m.%d')
+FW_VERSION = '25.12-' + BUILD_DATE
+LUCI_BRANCH = 'LuCI openwrt-25.12-' + BUILD_DATE
 
 
 def sub(path, pattern, repl, what):
