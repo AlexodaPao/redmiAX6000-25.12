@@ -119,9 +119,11 @@ jobs:
         ! grep -q '^CONFIG_PACKAGE_kmod-mt7986-firmware=y$' .config
         grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config
         grep -q '^CONFIG_KERNEL_BPF_EVENTS=y$' .config
+        missing=""
         for p in updns luci-app-updns luci-i18n-updns-zh-cn kmod-sched-core kmod-sched-bpf kmod-xdp-sockets-diag kmod-veth v2ray-geoip v2ray-geosite curl ip-full sqlite3-cli coreutils-stat kmod-nft-queue; do
-          grep -q "^CONFIG_PACKAGE_${p}=y$" .config || { echo "!! missing package: $p"; exit 1; }
+          grep -q "^CONFIG_PACKAGE_${p}=y$" .config || missing="$missing $p"
         done
+        [ -z "$missing" ] || { echo "!! missing packages:$missing"; exit 1; }
         ! grep -q '^CONFIG_PACKAGE_daed=y$' .config
         ! grep -q '^CONFIG_PACKAGE_luci-app-daed=y$' .config
         ! grep -q '^CONFIG_PACKAGE_daed-geoip=y$' .config
