@@ -1,0 +1,18 @@
+#!/bin/sh
+# 新仓库测试固件：默认 WAN 走 PPPoE（账号密码由 GitHub Actions Secrets 在构建时注入）
+[ -f /etc/config/network ] || exit 0
+uci -q get network.wan >/dev/null 2>&1 || exit 0
+
+uci -q batch <<-EOF
+	set network.wan.proto='pppoe'
+	set network.wan.username='__PPPOE_USER__'
+	set network.wan.password='__PPPOE_PASS__'
+	set network.wan.ipv6='1'
+	delete network.wan6
+	set network.wan6='interface'
+	set network.wan6.device='@wan'
+	set network.wan6.proto='dhcpv6'
+	commit network
+EOF
+
+exit 0
