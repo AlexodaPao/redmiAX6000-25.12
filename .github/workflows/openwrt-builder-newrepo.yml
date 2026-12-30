@@ -4,14 +4,10 @@
 # 目标：AX6000 110M 分区（xiaomi_redmi-router-ax6000-ubootmod-legacy）
 #
 # 本工作流与旧仓库的 Personal / Public 构建互不影响，单独一个 Release 前缀 newrepo。
-# 内容：
+# 配置原则：完全使用新仓库默认配置，只做两件事：
 #   - 闭源 mtwifi Wi-Fi（import-mtwifi-config.sh mt7986）
-#   - honk / daed 仅编译依赖，不安装本体
-#   - updns 仅编译安装（updns + luci-app-updns + 中文包），不注入任何配置
-#   - Wi-Fi 名/密码：Oak's home / Oak'home，Maple123（WPA/WPA2 mixed）
-#   - LAN 默认 192.168.5.1
-#   - WAN 默认 PPPoE（账号密码通过仓库 Secrets：PPPOE_USER / PPPOE_PASS 注入）
-#   - 其余设置保持新仓库默认
+#   - 仅编译 honk / daed 的依赖，不安装两个本体
+# 其余全部保持新仓库默认（默认主题、默认 LAN/WAN、默认 Wi-Fi 名称与密码、默认服务设置）。
 #
 
 name: OpenWrt Builder (New Repo Test)
@@ -25,8 +21,6 @@ env:
   REPO_BRANCH: openwrt-25.12-flowoffload-mtwifi
   CONFIG_FILE: .config.newrepo
   DIY_P1_SH: diy-part1-newrepo.sh
-  DIY_P2_SH: diy-part2-newrepo.sh
-  CUSTOM_FILES: files-newrepo
   RELEASE_PREFIX: newrepo
   UPLOAD_BIN_DIR: false
   UPLOAD_FIRMWARE: true
@@ -75,21 +69,9 @@ jobs:
       run: cd openwrt && ./scripts/feeds install -a
 
     - name: Load custom configuration
-      env:
-        PPPOE_USER: ${{ secrets.PPPOE_USER }}
-        PPPOE_PASS: ${{ secrets.PPPOE_PASS }}
       run: |
         set -e
-        if [ -z "$PPPOE_USER" ] || [ -z "$PPPOE_PASS" ]; then
-          echo "!! 缺少仓库 Secrets：PPPOE_USER / PPPOE_PASS"
-          exit 1
-        fi
-        if [ -d "$CUSTOM_FILES" ]; then
-          rm -rf openwrt/files
-          cp -a "$CUSTOM_FILES" openwrt/files
-        fi
         cp "$CONFIG_FILE" openwrt/.config
-        chmod +x "$DIY_P2_SH"
         cd openwrt
 
         echo "=== 1) base defconfig"
@@ -102,13 +84,7 @@ jobs:
         python3 "$GITHUB_WORKSPACE/scripts/apply-newrepo-config.py" .config
         make defconfig
 
-        echo "=== 4) patch local defaults (wifi / lan ip)"
-        "$GITHUB_WORKSPACE/$DIY_P2_SH"
-
-        echo "=== 5) inject PPPoE credentials from secrets"
-        python3 "$GITHUB_WORKSPACE/scripts/inject-pppoe.py" files/etc/uci-defaults/99-wan-pppoe
-
-        echo "=== 6) validate configuration"
+        echo "=== 4) validate configuration"
         grep -q '^CONFIG_TARGET_mediatek_filogic_DEVICE_xiaomi_redmi-router-ax6000-ubootmod-legacy=y$' .config
         grep -q '^CONFIG_MTK_WIFI_DRIVER=y$' .config
         grep -q '^CONFIG_PACKAGE_kmod-mt_wifi=y$' .config
@@ -119,8 +95,9 @@ jobs:
         ! grep -q '^CONFIG_PACKAGE_kmod-mt7986-firmware=y$' .config
         grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config
         grep -q '^CONFIG_KERNEL_BPF_EVENTS=y$' .config
+        grep -q '^CONFIG_KERNEL_XDP_SOCKETS=y$' .config
         missing=""
-        for p in updns luci-app-updns luci-i18n-updns-zh-cn kmod-sched-core kmod-sched-bpf kmod-xdp-sockets-diag kmod-veth v2ray-geoip v2ray-geosite curl ip-full sqlite3-cli coreutils-stat kmod-nft-queue; do
+        for p in ca-bundle kmod-sched-core kmod-sched-bpf kmod-xdp-sockets-diag kmod-veth v2ray-geoip v2ray-geosite curl ip-full sqlite3-cli coreutils-stat kmod-nft-queue usign jsonfilter jshn cgi-io; do
           grep -q "^CONFIG_PACKAGE_${p}=y$" .config || missing="$missing $p"
         done
         [ -z "$missing" ] || { echo "!! missing packages:$missing"; exit 1; }
@@ -132,7 +109,7 @@ jobs:
         ! grep -q '^CONFIG_PACKAGE_luci-app-honk=y$' .config
 
         echo "=== configuration OK"
-        grep -E '^(CONFIG_TARGET_mediatek_filogic_DEVICE_.*=y|CONFIG_MTK_WIFI_DRIVER=y|CONFIG_KERNEL_DEBUG_INFO_BTF=y|CONFIG_KERNEL_BPF_EVENTS=y|CONFIG_PACKAGE_(kmod-mt_wifi|kmod-warp|mtwifi-cfg|luci-app-mtwifi-cfg|updns|luci-app-updns|luci-i18n-updns-zh-cn|curl|ip-full|sqlite3-cli|coreutils-stat|kmod-nft-queue)=y)' .config
+        grep -E '^(CONFIG_TARGET_mediatek_filogic_DEVICE_.*=y|CONFIG_MTK_WIFI_DRIVER=y|CONFIG_KERNEL_DEBUG_INFO_BTF=y|CONFIG_KERNEL_BPF_EVENTS=y|CONFIG_KERNEL_XDP_SOCKETS=y|CONFIG_PACKAGE_(kmod-mt_wifi|kmod-warp|mtwifi-cfg|luci-app-mtwifi-cfg|curl|ip-full|sqlite3-cli|coreutils-stat|kmod-nft-queue)=y)' .config
 
     - name: Download package
       id: package
@@ -189,11 +166,9 @@ jobs:
         touch release.txt
         echo "新仓库测试固件（padavanonly/immortalwrt-mt798x-mtwifi @ openwrt-25.12-flowoffload-mtwifi）：" >> release.txt
         echo "- 目标：Redmi AX6000 110M 分区（ubootmod-legacy）" >> release.txt
-        echo "- 闭源 mtwifi Wi-Fi；默认 Wi-Fi：Oak's home / Oak'home（密码 Maple123）" >> release.txt
-        echo "- honk / daed 仅保留依赖，本体未安装" >> release.txt
-        echo "- updns 仅编译安装（updns / luci-app-updns / 中文包），未写入任何 updns 配置" >> release.txt
-        echo "- LAN 192.168.5.1；WAN 默认 PPPoE（账号密码构建时由 Secrets 注入）" >> release.txt
-        echo "- 其他设置保持新仓库默认" >> release.txt
+        echo "- 闭源 mtwifi Wi-Fi（默认 Wi-Fi 名称与密码、默认 LAN/WAN、默认主题与服务设置）" >> release.txt
+        echo "- honk / daed 仅编译依赖，本体未安装，可后装" >> release.txt
+        echo "- 其余全部为新仓库默认配置" >> release.txt
         echo "status=success" >> $GITHUB_OUTPUT
 
     - name: Upload firmware to release

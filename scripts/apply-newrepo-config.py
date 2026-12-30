@@ -24,6 +24,7 @@ ENABLE_PACKAGES = [
     'luci-app-mtwifi-cfg',
     'luci-i18n-mtwifi-cfg-zh-cn',
     # honk 依赖（本体不装）
+    'ca-bundle',
     'curl',
     'ip-full',
     'sqlite3-cli',
@@ -44,10 +45,6 @@ ENABLE_PACKAGES = [
     'ucode-mod-uci',
     'libubox',
     'libubus',
-    # updns：只编译安装，不注入任何配置/uci-defaults
-    'updns',
-    'luci-app-updns',
-    'luci-i18n-updns-zh-cn',
 ]
 
 DISABLE_PACKAGES = [
