@@ -201,6 +201,7 @@ var QUEUE_HELP = {
 };
 
 var TIP_DSCP = '多个DSCP值请使用英文逗号隔开';
+var TIP_RULE_DSCP = '可选；留空表示不限制 DSCP。填写后此规则只在报文 DSCP 命中时生效，并优先于队列的全局 DSCP 映射。例如：DSCP 填 8、目标端口填 222，则 DSCP=8 且目标端口 222 的流量进入本队列，其余 DSCP=8 的流量仍按队列“包含DSCP”的映射处理。多个 DSCP 用英文逗号隔开，范围 0-63。';
 var TIP_UPNP_DESC = '部分应用会在启动时申请一个外网端口，同时会有相关的描述，比如说迅雷启动时会申请54321与12345两个端口，同时会提交这两个端口的描述“MIni TDK”，微信在进行语音和视频通话时，会申请一个随机端口，描述为“wechat voip”，由于端口占用情况不确定，导致某些情况下固定规则因为端口匹配不到从而导致规则失效，upnp的端口描述则是固定的，非常适合用来固定某些规则，尤其适用于微信语音等';
 
 function termTip(label, tip, cls) {
@@ -603,6 +604,23 @@ function dscpHtml(value) {
 function cfNorm(v) {
 	return String(v == null ? '' : v).trim().toLowerCase();
 }
+function dscpCanon(v) {
+	return cfNorm(v).split(',').map(function(x) { return x.trim(); }).filter(function(x) { return x !== ''; }).join(',');
+}
+function cfDscpValid(v) {
+	var t = dscpCanon(v);
+	if (!t)
+		return true;
+	var parts = t.split(',');
+	for (var i = 0; i < parts.length; i++) {
+		if (!/^\d{1,2}$/.test(parts[i]))
+			return false;
+		var n = parseInt(parts[i], 10);
+		if (n < 0 || n > 63)
+			return false;
+	}
+	return true;
+}
 function cfProtoOverlap(a, b) {
 	var x = cfNorm(a), y = cfNorm(b);
 	if (x === 'tcp' && y === 'udp') return false;
@@ -617,6 +635,8 @@ function cfCheckPair(a, b) {
 		return null;
 	if (!cfProtoOverlap(a.proto, b.proto))
 		return null;
+	if (dscpCanon(a.dscp) !== dscpCanon(b.dscp))
+		return null;
 	if (cfNorm(a.dstPort) !== cfNorm(b.dstPort))
 		return null;
 	if (cfNorm(a.dstAddr) !== cfNorm(b.dstAddr))
@@ -630,7 +650,7 @@ function cfCheckPair(a, b) {
 	if (cfNorm(a.srcMac) !== cfNorm(b.srcMac))
 		return null;
 	var fields = [];
-	['dstPort', 'dstAddr', 'upnpDesc', 'srcPort', 'srcIp', 'srcMac'].forEach(function(f) {
+	['dscp', 'dstPort', 'dstAddr', 'upnpDesc', 'srcPort', 'srcIp', 'srcMac'].forEach(function(f) {
 		if (cfNorm(a[f]) !== '')
 			fields.push(f);
 	});
@@ -656,6 +676,7 @@ function cfIsBlank(r) {
 function cfRuleBrief(r) {
 	var parts = [];
 	if (cfNorm(r.dstAddr)) parts.push(r.dstAddr);
+	if (cfNorm(r.dscp)) parts.push('DSCP ' + r.dscp);
 	if (cfNorm(r.dstPort)) parts.push('端口 ' + r.dstPort);
 	if (cfNorm(r.upnpDesc)) parts.push('UPnP「' + r.upnpDesc + '」');
 	if (cfNorm(r.srcIp)) parts.push('源 ' + r.srcIp);
@@ -689,8 +710,12 @@ function cfValidateRules(list, body) {
 	cfClearMarks(body);
 	var issues = [];
 	list.forEach(function(a) {
+		if (!cfDscpValid(a.dscp)) {
+			issues.push({ text: 'DSCP 格式错误：请输入 0-63 的数值，多个用英文逗号隔开', rule: a, fields: ['dscp'] });
+			return;
+		}
 		if (cfIsBlank(a)) {
-			issues.push({ text: '存在空规则：请至少填写目标端口、目标地址、UPnP 描述、源 IP / MAC / 端口中的一项', rule: a, fields: [] });
+			issues.push({ text: '为避免冲突，规则设置里不允许单DSCP规则，如果您需要，请到队列配置中的“包含DSCP”设置项中设置', rule: a, fields: [] });
 			return;
 		}
 		for (var i = 0; i < SAMPLE.rules.length; i++) {
@@ -732,8 +757,12 @@ function cfFindGlobalConflicts() {
 	var list = SAMPLE.rules || [];
 	var issues = [];
 	for (var i = 0; i < list.length; i++) {
+		if (!cfDscpValid(list[i].dscp)) {
+			issues.push('DSCP 格式错误：请输入 0-63 的数值，多个用英文逗号隔开');
+			continue;
+		}
 		if (cfIsBlank(list[i])) {
-			issues.push('存在空规则：请至少填写目标端口、目标地址、UPnP 描述、源 IP / MAC / 端口中的一项');
+			issues.push('为避免冲突，规则设置里不允许单DSCP规则，如果您需要，请到队列配置中的“包含DSCP”设置项中设置');
 			continue;
 		}
 		for (var j = i + 1; j < list.length; j++) {
@@ -763,6 +792,7 @@ function rulesTableHtml(mode, key, dscp) {
 	var head = (isGroup ? '<div>目标队列</div>' : '') +
 		'<div>协议</div><div>源 MAC</div><div>源 IP</div><div>源端口</div>' +
 		'<div>目标 IP / 地址</div><div>目标端口</div>' +
+		'<div>' + termTip('DSCP', TIP_RULE_DSCP, 'mq-term-right') + '</div>' +
 		(isGroup ? '' : '<div>来源规则组</div>') +
 		'<div>' + termTip('UPNP描述', TIP_UPNP_DESC, 'mq-term-right') + '</div>' +
 		'<div>备注</div>' +
@@ -777,6 +807,7 @@ function rulesTableHtml(mode, key, dscp) {
 			'<input class="mq-input" data-field="srcPort" value="' + esc(r.srcPort) + '" placeholder="任意">' +
 			'<input class="mq-input" data-field="dstAddr" value="' + esc(r.dstAddr) + '" placeholder="IP / 域名">' +
 			'<input class="mq-input" data-field="dstPort" value="' + esc(r.dstPort) + '" placeholder="任意">' +
+			'<input class="mq-input" data-field="dscp" value="' + esc(r.dscp || '') + '" placeholder="如 8" title="可选，0-63，多个用英文逗号隔开；填写后优先于队列级 DSCP 映射">' +
 			groupCell +
 			'<input class="mq-input" data-field="upnpDesc" value="' + esc(r.upnpDesc) + '" placeholder="如 wechat voip">' +
 			'<input class="mq-input" data-field="remark" value="' + esc(r.remark || '') + '" placeholder="备注（可选）">' +
@@ -873,7 +904,7 @@ function openQueueRules(root, id) {
 	});
 
 	modal.querySelector('.mq-rule-add').addEventListener('click', function() {
-		SAMPLE.rules.push({ group: '', queue: q.id, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', upnpDesc: '', remark: '' });
+		SAMPLE.rules.push({ group: '', queue: q.id, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', dscp: '', upnpDesc: '', remark: '' });
 		rerender();
 		var rws = body.querySelectorAll('.mq-rm-row:not(.mq-rm-head)');
 		if (rws.length) {
@@ -1016,7 +1047,7 @@ function openGroupRules(root, name) {
 	});
 
 	modal.querySelector('.mq-rule-add').addEventListener('click', function() {
-		SAMPLE.rules.push({ group: g.name, queue: 2, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', upnpDesc: '', remark: '' });
+		SAMPLE.rules.push({ group: g.name, queue: 2, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', dscp: '', upnpDesc: '', remark: '' });
 		rerender();
 		var rws = body.querySelectorAll('.mq-rm-row:not(.mq-rm-head)');
 		if (rws.length) {
@@ -1261,6 +1292,10 @@ function hydrateState(res) {
 		SAMPLE.status = {};
 	if (!SAMPLE.rules)
 		SAMPLE.rules = [];
+	(SAMPLE.rules || []).forEach(function(r) {
+		if (r.dscp == null)
+			r.dscp = '';
+	});
 	if (!SAMPLE.upnpRequests)
 		SAMPLE.upnpRequests = [];
 	if (!SAMPLE.upnpMappings)
@@ -1288,6 +1323,7 @@ function buildConfigPayload() {
 			srcPort: r.srcPort == null ? '' : String(r.srcPort),
 			dstAddr: r.dstAddr || '',
 			dstPort: r.dstPort == null ? '' : String(r.dstPort),
+			dscp: r.dscp == null ? '' : String(r.dscp),
 			upnpDesc: r.upnpDesc || '',
 			remark: r.remark || ''
 		};

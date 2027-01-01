@@ -350,11 +350,33 @@ port_parts() {
 	echo "$out"
 }
 
+norm_dscp_list() {
+	local raw="$1" out="" v oldifs
+	oldifs=$IFS
+	IFS=','
+	for v in $raw; do
+		v="${v# }"; v="${v% }"
+		v="${v#	}"; v="${v%	}"
+		case "$v" in ''|*[!0-9]*) continue ;; esac
+		[ "$v" -ge 0 ] 2>/dev/null && [ "$v" -le 63 ] || continue
+		out="${out:+$out, }$v"
+	done
+	IFS=$oldifs
+	echo "$out"
+}
+
 build_rule_for() {
-	local q="$1" proto="$2" mac="$3" ip="$4" sport="$5" daddr="$6" dport="$7"
+	local q="$1" proto="$2" mac="$3" ip="$4" sport="$5" daddr="$6" dport="$7" rdscp="$8"
 	case "$q" in ''|*[!0-7]*) return ;; esac
-	local pc dkind none fam
+	local pc dkind none fam dlist=""
 	pc=$(proto_canon "$proto")
+	if [ -n "$rdscp" ]; then
+		dlist=$(norm_dscp_list "$rdscp")
+		if [ -z "$dlist" ]; then
+			log "跳过规则：无效 DSCP $rdscp" warn
+			return
+		fi
+	fi
 
 	[ -n "$sport" ] && { is_port "$sport" || { log "跳过规则：无效源端口 $sport" warn; return; }; }
 	[ -n "$dport" ] && { is_port "$dport" || { log "跳过规则：无效目标端口 $dport" warn; return; }; }
@@ -429,8 +451,19 @@ build_rule_for() {
 	down_ports=$(port_parts "$pc" "$dport" "$sport")
 
 	for fam in $fams; do
-		local setname
+		local setname dcond=""
 		if [ "$fam" = "any" ]; then
+			if [ -n "$dlist" ]; then
+				up_cond="iifname \"br-lan\" meta mark & 0x80 == 0"
+				[ -n "$mac_given" ] && up_cond="$up_cond ether saddr $mac_given"
+				append_rule "$up_cond ip dscp { $dlist } $up_ports $(mark_set_ct "$upq")"
+				append_rule "$up_cond ip6 dscp { $dlist } $up_ports $(mark_set_ct "$upq")"
+				if [ -n "$port_any" ]; then
+					append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $dlist } $down_ports $(mark_set_ct "$downq")"
+					append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $dlist } $down_ports $(mark_set_ct "$downq")"
+				fi
+				continue
+			fi
 			up_cond="iifname \"br-lan\" meta mark & 0x80 == 0"
 			[ -n "$mac_given" ] && up_cond="$up_cond ether saddr $mac_given"
 			up_cond="$up_cond $up_ports"
@@ -446,7 +479,15 @@ build_rule_for() {
 		else
 			setname="mq_d6_q$q"
 		fi
+		if [ -n "$dlist" ]; then
+			if [ "$fam" = "ip" ]; then
+				dcond="ip dscp { $dlist }"
+			else
+				dcond="ip6 dscp { $dlist }"
+			fi
+		fi
 		up_cond="iifname \"br-lan\" meta mark & 0x80 == 0"
+		[ -n "$dcond" ] && up_cond="$up_cond $dcond"
 		if [ -n "$ip" ] && [ "$fam" = "ip" ] && is_ip4 "$ip"; then
 			up_cond="$up_cond ip saddr $ip"
 		elif [ -n "$ip" ] && [ "$fam" = "ip6" ] && is_ip6 "$ip"; then
@@ -466,6 +507,7 @@ build_rule_for() {
 
 		# download direction
 		down_cond="oifname \"br-lan\" meta mark & 0x80 == 0"
+		[ -n "$dcond" ] && down_cond="$down_cond $dcond"
 		if [ -n "$ip" ]; then
 			if [ "$fam" = "ip" ] && is_ip4 "$ip"; then
 				down_cond="$down_cond ip daddr $ip"
@@ -488,8 +530,9 @@ build_rule_for() {
 }
 
 specificity_score() {
-	local proto="$1" mac="$2" ip="$3" sport="$4" daddr="$5" dport="$6" pc s=0 pfx
+	local proto="$1" mac="$2" ip="$3" sport="$4" daddr="$5" dport="$6" rdscp="$7" pc s=0 pfx
 	pc=$(proto_canon "$proto")
+	[ -n "$rdscp" ] && s=$((s + 3))
 	[ "$pc" != "both" ] && s=$((s + 1))
 	[ -n "$mac" ] && s=$((s + 2))
 	[ -n "$ip" ] && s=$((s + 2))
@@ -522,18 +565,22 @@ specificity_score() {
 }
 
 build_static_rules() {
-	: > "$DOMAINS"
-	local tag q proto mac ip sport daddr dport updesc others score
+	local mode="$1" tag q proto mac ip sport daddr dport updesc rdscp others score
 	: > "$RULES_ORDER"
-	while IFS='|' read -r tag q proto mac ip sport daddr dport updesc; do
+	while IFS='|' read -r tag q proto mac ip sport daddr dport updesc rdscp; do
 		[ "$tag" = "R" ] || continue
 		[ -n "$q" ] || continue
+		if [ "$mode" = "dscp" ]; then
+			[ -n "$rdscp" ] || continue
+		else
+			[ -z "$rdscp" ] || continue
+		fi
 		others="$mac$ip$sport$daddr$dport"
 		if [ -n "$updesc" ] && [ -z "$others" ]; then
 			continue
 		fi
-		score=$(specificity_score "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport")
-		printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$score" "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport" >> "$RULES_ORDER"
+		score=$(specificity_score "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport" "$rdscp")
+		printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' "$score" "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport" "$rdscp" >> "$RULES_ORDER"
 	done < "$CFG_TSV"
 	[ -s "$RULES_ORDER" ] || return 0
 	# stable descending by specificity; ties keep config order
@@ -553,19 +600,19 @@ build_static_rules() {
 		}
 		for (i = 1; i <= n; i++) print line[i]
 	}' "$RULES_ORDER" > "$RULES_ORDER.sorted"
-	while IFS='|' read -r score q proto mac ip sport daddr dport; do
+	while IFS='|' read -r score q proto mac ip sport daddr dport rdscp; do
 		[ -n "$q" ] || continue
-		build_rule_for "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport"
+		build_rule_for "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport" "$rdscp"
 	done < "$RULES_ORDER.sorted"
 	rm -f "$RULES_ORDER" "$RULES_ORDER.sorted"
 }
 
-build_dscp_rules() {
-	local id idx raw v list upq downq ctval oldifs
+build_ct_fastpath() {
+	local id upq downq ctval
 
-	# 1) connections already classified by an explicit DSCP mark:
-	# ct mark bits 8..11 store 0x800 | queue id so the reply direction
-	# (e.g. server -> client download packets without DSCP) inherits the queue.
+	# connections already classified by an explicit rule/DSCP mark:
+	# ct mark bits 12..15 store 0x8000 | queue id so later packets and the
+	# reply direction (no DSCP) hit the fast path before any other rule.
 	for id in 0 1 2 3 4 5 6 7; do
 		upq=$((23 - id))
 		downq=$((55 - id))
@@ -573,8 +620,12 @@ build_dscp_rules() {
 		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf000 == $ctval $(mark_fast "$upq")"
 		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf000 == $ctval $(mark_fast "$downq")"
 	done
+}
 
-	# 2) fresh DSCP marks take strict priority over all other rules
+build_dscp_global() {
+	local id raw v list upq downq ctval oldifs
+
+	# fresh DSCP marks take strict priority over ordinary rules
 	# (DSCP 0 means unmarked and is intentionally skipped so it falls through).
 	oldifs=$IFS
 	for id in 7 6 5 4 3 2 1 0; do
@@ -609,15 +660,21 @@ build_rules() {
 	append_rule 'iifname "br-lan" meta mark & 0x80 == 0 meta mark set meta mark & 0xffffffc0'
 	append_rule 'oifname "br-lan" meta mark & 0x80 == 0 meta mark set meta mark & 0xffffffc0'
 
-	# strict DSCP classification first: any configured non-zero DSCP wins,
-	# including small packets/ACKs, and is inherited by reply direction via ct mark
-	build_dscp_rules
+	# 1) flows already classified (ct mark fast path)
+	build_ct_fastpath
 
-	# dynamic UPNP description rules
+	# 2) user rules that carry an explicit DSCP condition run BEFORE the global
+	#    queue-level DSCP mapping (e.g. DSCP 8 + dport 222 -> Q6 overrides 8->Q1)
+	build_static_rules dscp
+
+	# 3) strict global DSCP mapping (queue "包含DSCP")
+	build_dscp_global
+
+	# 4) dynamic UPNP description rules
 	build_upnp_rules
 
-	# user rules in configured order
-	build_static_rules
+	# 5) user rules without DSCP condition in specificity order
+	build_static_rules plain
 
 	# built-in small packet rule: UDP/ICMP <= 256 bytes -> Q6
 	local q6up=17 q6down=49

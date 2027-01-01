@@ -659,7 +659,7 @@
 .mq-qrules-btn { width: 100%; min-height: 30px; padding: 0 8px; font-size: 12px; }
 
 /* queue rules dialog */
-.mq-modal.mq-rules-modal { width: min(1320px, 100%); max-height: min(86vh, 760px); }
+.mq-modal.mq-rules-modal { width: min(1420px, 100%); max-height: min(86vh, 760px); }
 .mq-modal-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .mq-modal-actions .mq-btn { min-height: 30px; padding: 0 11px; font-size: 12px; }
 .mq-rules-body { padding-bottom: 8px; min-height: 250px; }
@@ -668,8 +668,8 @@
 .mq-rules-table.rule-queue .mq-rules-inner { min-width: 0; }
 .mq-rules-table.rule-group .mq-rules-inner { min-width: 0; }
 .mq-rm-row { display: grid; gap: 8px; align-items: center; }
-.mq-rules-table.rule-queue .mq-rm-row { grid-template-columns: 78px 170px 170px 62px 140px 96px 92px 120px 170px 44px; }
-.mq-rules-table.rule-group .mq-rm-row { grid-template-columns: 74px 78px 170px 170px 62px 140px 96px 120px 170px 44px; }
+.mq-rules-table.rule-queue .mq-rm-row { grid-template-columns: 78px 170px 170px 62px 140px 96px 62px 92px 120px 170px 44px; }
+.mq-rules-table.rule-group .mq-rm-row { grid-template-columns: 74px 78px 170px 170px 62px 140px 96px 62px 120px 170px 44px; }
 .mq-rm-head { padding: 0 2px 6px; margin-bottom: 5px; border-bottom: 1px solid var(--mq-border); font-size: 11px; font-weight: 600; color: var(--mq-muted); white-space: nowrap; }
 .mq-rm-head .mq-term { color: inherit; font-weight: inherit; }
 .mq-rm-head .mq-term:hover, .mq-rm-head .mq-term:focus { color: var(--mq-accent); }

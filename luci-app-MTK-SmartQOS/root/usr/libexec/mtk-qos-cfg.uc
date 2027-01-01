@@ -43,4 +43,4 @@ for (let q in (cfg.queues || []))
 	emit(['Q', q.id, q.name, q.downMax, q.upMax, q.dscp]);
 
 for (let r in (cfg.rules || []))
-	emit(['R', r.queue, r.proto, r.srcMac, r.srcIp, r.srcPort, r.dstAddr, r.dstPort, r.upnpDesc]);
+	emit(['R', r.queue, r.proto, r.srcMac, r.srcIp, r.srcPort, r.dstAddr, r.dstPort, r.upnpDesc, r.dscp]);
