@@ -409,7 +409,7 @@ const methods = {
 			cfg.version = '0.0.1';
 			if (cfg.queueDscp != null && cfg.queues != null) {
 				for (let q in cfg.queues) {
-					if (cfg.queueDscp[q.id] !== undefined)
+					if (cfg.queueDscp[q.id] != null)
 						q.dscp = '' + cfg.queueDscp[q.id];
 				}
 			}

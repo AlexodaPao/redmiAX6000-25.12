@@ -138,6 +138,8 @@ apply_qdma() {
 		write_hnat hook_toggle 1
 	fi
 	write_hnat hnat_setting "1 5"
+	write_hnat hnat_setting "7 1"
+	[ -w /proc/sys/net/netfilter/nf_conntrack_acct ] && echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct
 	write_hnat qos_toggle 1 || { log "无法启用 qos_toggle" error; return 1; }
 	write_hnat "qdma_sch2" "1 $policy $((up_mbps * 1000))" || { log "写 qdma_sch2 失败" error; return 1; }
 	write_hnat "qdma_sch3" "1 $policy $((down_mbps * 1000))" || { log "写 qdma_sch3 失败" error; return 1; }
