@@ -373,6 +373,69 @@ function build_full() {
 	};
 }
 
+// ---- 规则冲突校验（与前端 cfCheckPair 保持一致）----
+function cf_norm(v) {
+	if (v == null)
+		return '';
+	return lc(trim('' + v));
+}
+
+function cf_proto_overlap(a, b) {
+	const x = cf_norm(a), y = cf_norm(b);
+	if (x == 'tcp' && y == 'udp')
+		return false;
+	if (x == 'udp' && y == 'tcp')
+		return false;
+	return true;
+}
+
+function cf_pair_conflict(a, b) {
+	if (a == null || b == null)
+		return false;
+	if (('' + a.queue) == ('' + b.queue))
+		return false;
+	if (!cf_proto_overlap(a.proto, b.proto))
+		return false;
+	const fields = ['dstPort', 'dstAddr', 'upnpDesc', 'srcPort', 'srcIp', 'srcMac'];
+	for (let f in fields) {
+		if (cf_norm(a[f]) != cf_norm(b[f]))
+			return false;
+	}
+	return true;
+}
+
+function cf_validate_rules(rules) {
+	const errs = [];
+	const list = type(rules) == 'array' ? rules : [];
+	const fields = ['dstPort', 'dstAddr', 'upnpDesc', 'srcPort', 'srcIp', 'srcMac'];
+	for (let i = 0; i < length(list); i++) {
+		const a = list[i];
+		let nonempty = false;
+		for (let f in fields) {
+			if (length(cf_norm(a[f])) > 0) {
+				nonempty = true;
+				break;
+			}
+		}
+		if (!nonempty) {
+			push(errs, '存在空规则：请至少填写目标端口、目标地址、UPnP 描述、源 IP / MAC / 端口中的一项');
+			continue;
+		}
+		for (let j = i + 1; j < length(list); j++) {
+			const b = list[j];
+			if (!cf_pair_conflict(a, b))
+				continue;
+			let qno = 0;
+			for (let k = 0; k <= j; k++) {
+				if (('' + list[k].queue) == ('' + b.queue))
+					qno++;
+			}
+			push(errs, 'Q' + a.queue + ' 的规则与 Q' + b.queue + ' 的第 ' + qno + ' 条规则冲突，请增加其它细则或前往该队列修改删除相应规则');
+		}
+	}
+	return errs;
+}
+
 const methods = {
 	get_config: {
 		call: function(req) {
@@ -415,6 +478,10 @@ const methods = {
 			}
 			if (!cfg || cfg.global == null || cfg.queues == null || cfg.rules == null)
 				return { ok: false, error: '配置内容不完整' };
+
+			const cfErrs = cf_validate_rules(cfg.rules);
+			if (length(cfErrs) > 0)
+				return { ok: false, error: cfErrs[0] };
 
 			cfg.version = '0.0.1';
 			if (cfg.queueDscp != null && cfg.queues != null) {
