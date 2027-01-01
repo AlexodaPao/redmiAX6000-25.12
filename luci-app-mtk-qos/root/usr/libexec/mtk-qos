@@ -269,28 +269,17 @@ build_upnp_rules() {
 	done < "$UPNP_RULES"
 }
 
-# proto_cond <canonical> <sport/dport tokens or empty>
+# proto_cond <canonical> <sport> <dport>
 port_parts() {
 	# $1 = proto canonical, $2 = sport, $3 = dport
 	local pc="$1" sp="$2" dp="$3" out=""
 	if [ "$pc" = "both" ]; then
 		out="meta l4proto { tcp, udp }"
-		[ -n "$sp" ] && out="$out th sport $sp"
-		[ -n "$dp" ] && out="$out th dport $dp"
-		echo "$out"
-		return
+	else
+		out="meta l4proto $pc"
 	fi
-	if [ -n "$sp" ]; then
-		out="$pc sport $sp"
-	fi
-	if [ -n "$dp" ]; then
-		if [ -n "$out" ]; then
-			out="$out $pc dport $dp"
-		else
-			out="$pc dport $dp"
-		fi
-	fi
-	[ -n "$out" ] || out="$pc"
+	[ -n "$sp" ] && out="$out th sport $sp"
+	[ -n "$dp" ] && out="$out th dport $dp"
 	echo "$out"
 }
 
