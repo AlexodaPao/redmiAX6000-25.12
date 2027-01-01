@@ -255,9 +255,17 @@ append_rule() {
 	echo "add rule inet $TABLE classify $1" >> "$RULES"
 }
 
-# Classify once per connection: store queue id in ct mark bits 8..11 as well,
-# so later packets and the reply direction hit the fast path at the top of the chain.
+# Per-packet marking only (used by built-in small-packet / default rules,
+# so that small UDP/ICMP packets keep their Q6 priority without locking the
+# whole flow into Q6).
 mark_set() {
+	echo "meta mark set (meta mark & 0xffffffc0) | $1 return"
+}
+
+# Flow classification for explicit rules: also store queue id in ct mark
+# bits 8..11 as 0x800|id<<8 so later packets and the reply direction hit the
+# fast path at the top of the chain.
+mark_set_ct() {
 	local q="$1" id ctval
 	if [ "$q" -ge 48 ] && [ "$q" -le 55 ]; then
 		id=$((55 - q))
@@ -267,8 +275,8 @@ mark_set() {
 		echo "meta mark set (meta mark & 0xffffffc0) | $q return"
 		return
 	fi
-	ctval=$((2048 + id * 256))
-	echo "ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $q return"
+	ctval=$((32768 + id * 4096))
+	echo "ct mark set (ct mark & 0xffff00ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $q return"
 }
 
 mark_fast() {
@@ -318,11 +326,11 @@ build_upnp_rules() {
 			fi
 			is_port "$lint" || continue
 			if is_ip4 "$lip"; then
-				append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip saddr $lip $lproto sport $lint $(mark_set "$upq")"
-				append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip daddr $lip $lproto dport $lint $(mark_set "$downq")"
+				append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip saddr $lip $lproto sport $lint $(mark_set_ct "$upq")"
+				append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip daddr $lip $lproto dport $lint $(mark_set_ct "$downq")"
 			elif is_ip6 "$lip"; then
-				append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 saddr $lip $lproto sport $lint $(mark_set "$upq")"
-				append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 daddr $lip $lproto dport $lint $(mark_set "$downq")"
+				append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 saddr $lip $lproto sport $lint $(mark_set_ct "$upq")"
+				append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 daddr $lip $lproto dport $lint $(mark_set_ct "$downq")"
 			fi
 		done < "$UPNP_LEASES"
 	done < "$UPNP_RULES"
@@ -426,10 +434,10 @@ build_rule_for() {
 			up_cond="iifname \"br-lan\" meta mark & 0x80 == 0"
 			[ -n "$mac_given" ] && up_cond="$up_cond ether saddr $mac_given"
 			up_cond="$up_cond $up_ports"
-			append_rule "$up_cond $(mark_set "$upq")"
+			append_rule "$up_cond $(mark_set_ct "$upq")"
 			if [ -n "$port_any" ]; then
 				down_cond="oifname \"br-lan\" meta mark & 0x80 == 0 $down_ports"
-				append_rule "$down_cond $(mark_set "$downq")"
+				append_rule "$down_cond $(mark_set_ct "$downq")"
 			fi
 			continue
 		fi
@@ -454,7 +462,7 @@ build_rule_for() {
 			up_cond="$up_cond ip6 daddr $daddr"
 		fi
 		up_cond="$up_cond $up_ports"
-		append_rule "$up_cond $(mark_set "$upq")"
+		append_rule "$up_cond $(mark_set_ct "$upq")"
 
 		# download direction
 		down_cond="oifname \"br-lan\" meta mark & 0x80 == 0"
@@ -475,7 +483,7 @@ build_rule_for() {
 			down_cond="$down_cond ip6 saddr $daddr"
 		fi
 		down_cond="$down_cond $down_ports"
-		append_rule "$down_cond $(mark_set "$downq")"
+		append_rule "$down_cond $(mark_set_ct "$downq")"
 	done
 }
 
@@ -561,9 +569,9 @@ build_dscp_rules() {
 	for id in 0 1 2 3 4 5 6 7; do
 		upq=$((23 - id))
 		downq=$((55 - id))
-		ctval=$((2048 + id * 256))
-		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf00 == $ctval $(mark_fast "$upq")"
-		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf00 == $ctval $(mark_fast "$downq")"
+		ctval=$((32768 + id * 4096))
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf000 == $ctval $(mark_fast "$upq")"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf000 == $ctval $(mark_fast "$downq")"
 	done
 
 	# 2) fresh DSCP marks take strict priority over all other rules
@@ -584,11 +592,11 @@ build_dscp_rules() {
 		[ -n "$list" ] || continue
 		upq=$((23 - id))
 		downq=$((55 - id))
-		ctval=$((2048 + id * 256))
-		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $upq return"
-		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $upq return"
-		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $downq return"
-		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $downq return"
+		ctval=$((32768 + id * 4096))
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } ct mark set (ct mark & 0xffff00ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $upq return"
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } ct mark set (ct mark & 0xffff00ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $upq return"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } ct mark set (ct mark & 0xffff00ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $downq return"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } ct mark set (ct mark & 0xffff00ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $downq return"
 	done
 	IFS=$oldifs
 }
