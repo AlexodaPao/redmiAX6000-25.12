@@ -224,9 +224,15 @@ function queueRows() {
 		return '<div class="mq-qrow q' + q.id + '" data-qid="' + q.id + '">' +
 			'<div class="mq-qbadge">Q' + q.id + '</div>' +
 			'<div><div class="mq-qname">' + esc(q.name) + '</div><div class="mq-qdesc">' + esc(q.desc || '') + '</div></div>' +
-			'<div class="mq-qvol"><div class="mq-qspeed"><span>总流量</span><b data-qrole="vol">' + esc(q.volume || '0 MB') + '</b></div>' +
-				'<div class="mq-qbar"><i data-qrole="bar" style="width:' + width + '%"></i></div></div>' +
-			'<div class="mq-qmeta"><span class="mq-qmeta-label">实时速率</span><span class="mq-qrate" data-qrole="rate">' + formatRate(Number(q.rateMbps) || 0) + '</span></div>' +
+			'<div class="mq-qvol">' +
+				'<div class="mq-qspeed"><span>总下载流量</span><b data-qrole="volDown">' + esc(q.volumeDown || q.volume || '0 MB') + '</b></div>' +
+				'<div class="mq-qbar"><i data-qrole="bar" style="width:' + width + '%"></i></div>' +
+				'<div class="mq-qspeed mq-qspeed-up"><span>总上传流量</span><b data-qrole="volUp">' + esc(q.volumeUp || '0 MB') + '</b></div>' +
+			'</div>' +
+			'<div class="mq-qmeta">' +
+				'<div class="mq-qmeta-line"><span class="mq-qmeta-label">下载速率</span><span class="mq-qrate" data-qrole="rateDown">' + formatRate(Number(q.rateDownMbps != null ? q.rateDownMbps : 0) || 0) + '</span></div>' +
+				'<div class="mq-qmeta-line"><span class="mq-qmeta-label">上传速率</span><span class="mq-qrate" data-qrole="rateUp">' + formatRate(Number(q.rateUpMbps != null ? q.rateUpMbps : 0) || 0) + '</span></div>' +
+			'</div>' +
 		'</div>';
 	}).join('');
 }
@@ -389,7 +395,7 @@ function tabsHtml() {
 function overviewPaneHtml() {
 	return '<div class="mq-pane active" data-pane="overview">' +
 		'<div class="mq-card">' +
-			'<div class="mq-card-head"><div><div class="mq-card-title">队列实时状态</div><div class="mq-card-desc">各队列当前累计上传 + 下载流量与实时速率，8 级队列按 Q7 → Q0 依次优先</div></div><span class="mq-pill ' + (isRunning() ? 'ok' : 'muted') + '" id="mq-card-status">' + (isRunning() ? '运行中' : '已停止') + '</span></div>' +
+			'<div class="mq-card-head"><div><div class="mq-card-title">队列实时状态</div><div class="mq-card-desc">各队列累计下载 / 上传流量与实时下载 / 上传速率，8 级队列按 Q7 → Q0 依次优先</div></div><span class="mq-pill ' + (isRunning() ? 'ok' : 'muted') + '" id="mq-card-status">' + (isRunning() ? '运行中' : '已停止') + '</span></div>' +
 			'<div class="mq-card-body"><div class="mq-queues">' + queueRows() + '</div></div>' +
 			'<div class="mq-card-foot">当前策略：SP 严格优先 · Q7 最高 → Q0 最低 · 可在「队列与带宽」中调整带宽与队列参数</div>' +
 		'</div>' +
@@ -1149,12 +1155,16 @@ function updateQueueDom(root) {
 		var row = root.querySelector('.mq-qrow[data-qid="' + q.id + '"]');
 		if (!row)
 			return;
-		var vol = row.querySelector('[data-qrole="vol"]');
-		if (vol) vol.textContent = q.volume || '0 MB';
+		var volDown = row.querySelector('[data-qrole="volDown"]');
+		if (volDown) volDown.textContent = q.volumeDown || q.volume || '0 MB';
+		var volUp = row.querySelector('[data-qrole="volUp"]');
+		if (volUp) volUp.textContent = q.volumeUp || '0 MB';
 		var bar = row.querySelector('[data-qrole="bar"]');
 		if (bar) bar.style.width = Math.max(Number(q.volumePct) || 0, 1.5) + '%';
-		var rate = row.querySelector('[data-qrole="rate"]');
-		if (rate) rate.textContent = formatRate(Number(q.rateMbps) || 0);
+		var rateDown = row.querySelector('[data-qrole="rateDown"]');
+		if (rateDown) rateDown.textContent = formatRate(Number(q.rateDownMbps) || 0);
+		var rateUp = row.querySelector('[data-qrole="rateUp"]');
+		if (rateUp) rateUp.textContent = formatRate(Number(q.rateUpMbps) || 0);
 	});
 }
 
@@ -1181,6 +1191,10 @@ function applyStatus(st, root) {
 				q.volume = nq.volume;
 				q.volumePct = nq.volumePct;
 				q.rateMbps = nq.rateMbps;
+				q.volumeDown = nq.volumeDown;
+				q.volumeUp = nq.volumeUp;
+				q.rateDownMbps = nq.rateDownMbps;
+				q.rateUpMbps = nq.rateUpMbps;
 			}
 		});
 	}

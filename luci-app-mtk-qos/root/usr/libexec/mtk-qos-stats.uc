@@ -148,7 +148,7 @@ while (true) {
 		last_wan = null;
 		let qz = {};
 		for (let id in IDS)
-			qz[id] = { total: 0, up: 0, down: 0, rate: 0 };
+			qz[id] = { total: 0, up: 0, down: 0, rate: 0, rateUp: 0, rateDown: 0 };
 		write_stats({
 			t: now,
 			queues: qz,
@@ -163,9 +163,12 @@ while (true) {
 
 	let cur = parse_entries(read_text('/sys/kernel/debug/hnat/all_entry'));
 	let new_entries = {};
-	let rate_bytes = {};
-	for (let id in IDS)
-		rate_bytes[id] = 0;
+	let rate_up = {};
+	let rate_down = {};
+	for (let id in IDS) {
+		rate_up[id] = 0;
+		rate_down[id] = 0;
+	}
 
 	for (let i = 0; i < length(cur); i++) {
 		let e = cur[i];
@@ -176,7 +179,10 @@ while (true) {
 			let oq = +old[1];
 			if (oq == e.qid && e.bytes >= ob) {
 				delta = e.bytes - ob;
-				rate_bytes[e.id] += delta;
+				if (e.dir == 'up')
+					rate_up[e.id] += delta;
+				else
+					rate_down[e.id] += delta;
 			} else {
 				// slot was reused by a different flow; account full value
 				delta = e.bytes;
@@ -196,14 +202,19 @@ while (true) {
 	let dt = (prev_t > 0 && now > prev_t) ? (now - prev_t) : 0;
 	let qout = {};
 	for (let id in IDS) {
-		let rate = 0;
-		if (dt > 0 && dt <= 30)
-			rate = rate_bytes[id] * 8.0 / 1000000.0 / dt;
+		let rateUp = 0;
+		let rateDown = 0;
+		if (dt > 0 && dt <= 30) {
+			rateUp = rate_up[id] * 8.0 / 1000000.0 / dt;
+			rateDown = rate_down[id] * 8.0 / 1000000.0 / dt;
+		}
 		qout[id] = {
 			total: totals[id].total,
 			up: totals[id].up,
 			down: totals[id].down,
-			rate: rate
+			rate: rateUp + rateDown,
+			rateUp: rateUp,
+			rateDown: rateDown
 		};
 	}
 

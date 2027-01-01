@@ -225,10 +225,10 @@ function get_status_data(cfg, clients, upnp) {
 	const qdata = (cache && cache.queues) ? cache.queues : null;
 	const ids = [7, 6, 5, 4, 3, 2, 1, 0];
 
-	let totalBytes = 0;
+	let totalDown = 0;
 	for (let id in ids) {
 		const item = qdata ? (qdata[id] || {}) : {};
-		totalBytes += +item.total || 0;
+		totalDown += +item.down || 0;
 	}
 
 	let rxMbps = 0;
@@ -241,12 +241,18 @@ function get_status_data(cfg, clients, upnp) {
 	const queues = [];
 	for (let id in ids) {
 		const item = qdata ? (qdata[id] || {}) : {};
-		const b = +item.total || 0;
+		const downB = +item.down || 0;
+		const upB = +item.up || 0;
+		const totalB = +item.total || 0;
 		push(queues, {
 			id: id,
-			volume: fmt_bytes(b),
-			volumePct: totalBytes > 0 ? sprintf('%.2f', b * 100.0 / totalBytes) : '0',
-			rateMbps: sprintf('%.2f', +item.rate || 0)
+			volume: fmt_bytes(totalB),
+			volumePct: totalDown > 0 ? sprintf('%.2f', downB * 100.0 / totalDown) : '0',
+			rateMbps: sprintf('%.2f', +item.rate || 0),
+			volumeDown: fmt_bytes(downB),
+			volumeUp: fmt_bytes(upB),
+			rateDownMbps: sprintf('%.2f', +item.rateDown || 0),
+			rateUpMbps: sprintf('%.2f', +item.rateUp || 0)
 		});
 	}
 
@@ -342,7 +348,11 @@ function build_full() {
 			dscp: q.dscp == null ? '' : '' + q.dscp,
 			volume: stat ? stat.volume : '0 MB',
 			volumePct: stat ? stat.volumePct : 0,
-			rateMbps: stat ? stat.rateMbps : 0
+			rateMbps: stat ? stat.rateMbps : 0,
+			volumeDown: stat ? stat.volumeDown : '0 MB',
+			volumeUp: stat ? stat.volumeUp : '0 MB',
+			rateDownMbps: stat ? stat.rateDownMbps : '0.00',
+			rateUpMbps: stat ? stat.rateUpMbps : '0.00'
 		});
 	}
 
