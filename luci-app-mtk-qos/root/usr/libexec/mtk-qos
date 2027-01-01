@@ -105,6 +105,23 @@ weight_for() {
 	esac
 }
 
+# QDMA rate registers keep a 7-bit mantissa plus decimal exponent, so raw
+# kbit/s values above 127000 are truncated (e.g. 355000 -> 350000). Round up
+# to the nearest representable value so a requested limit is never lowered.
+quantize_rate() {
+	local r="$1" exp=0
+	is_uint "$r" || { echo 0; return; }
+	while [ "$r" -gt 127 ]; do
+		r=$(( (r + 9) / 10 ))
+		exp=$((exp + 1))
+	done
+	while [ "$exp" -gt 0 ]; do
+		r=$((r * 10))
+		exp=$((exp - 1))
+	done
+	echo "$r"
+}
+
 write_hnat() {
 	local node="$1" value="$2"
 	[ -w "$HNAT/$node" ] || return 1
@@ -141,8 +158,11 @@ apply_qdma() {
 	write_hnat hnat_setting "7 1"
 	[ -w /proc/sys/net/netfilter/nf_conntrack_acct ] && echo 1 > /proc/sys/net/netfilter/nf_conntrack_acct
 	write_hnat qos_toggle 1 || { log "无法启用 qos_toggle" error; return 1; }
-	write_hnat "qdma_sch2" "1 $policy $((up_mbps * 1000))" || { log "写 qdma_sch2 失败" error; return 1; }
-	write_hnat "qdma_sch3" "1 $policy $((down_mbps * 1000))" || { log "写 qdma_sch3 失败" error; return 1; }
+	local down_kbps_total up_kbps_total
+	down_kbps_total=$(quantize_rate "$((down_mbps * 1000))")
+	up_kbps_total=$(quantize_rate "$((up_mbps * 1000))")
+	write_hnat "qdma_sch2" "1 $policy $up_kbps_total" || { log "写 qdma_sch2 失败" error; return 1; }
+	write_hnat "qdma_sch3" "1 $policy $down_kbps_total" || { log "写 qdma_sch3 失败" error; return 1; }
 
 	local id upq downq weight dmax umax d_en u_en d_kbps u_kbps
 	for id in 7 6 5 4 3 2 1 0; do
@@ -159,13 +179,13 @@ apply_qdma() {
 		u_en=0
 		d_kbps=0
 		u_kbps=0
-		[ "$dmax" -gt 0 ] && { d_en=1; d_kbps=$((dmax * 1000)); }
-		[ "$umax" -gt 0 ] && { u_en=1; u_kbps=$((umax * 1000)); }
-		write_hnat "qdma_txq$upq" "2 0 0 $u_en $u_kbps $weight 1" || { log "写 qdma_txq$upq 失败" error; return 1; }
-		write_hnat "qdma_txq$downq" "3 0 0 $d_en $d_kbps $weight 1" || { log "写 qdma_txq$downq 失败" error; return 1; }
+		[ "$dmax" -gt 0 ] && { d_en=1; d_kbps=$(quantize_rate "$((dmax * 1000))"); }
+		[ "$umax" -gt 0 ] && { u_en=1; u_kbps=$(quantize_rate "$((umax * 1000))"); }
+		write_hnat "qdma_txq$upq" "2 0 0 $u_en $u_kbps $weight 4" || { log "写 qdma_txq$upq 失败" error; return 1; }
+		write_hnat "qdma_txq$downq" "3 0 0 $d_en $d_kbps $weight 4" || { log "写 qdma_txq$downq 失败" error; return 1; }
 	done
 
-	log "已下发 QDMA：模式=$policy 下行=${down_mbps}Mbps 上行=${up_mbps}Mbps"
+	log "已下发 QDMA：模式=$policy 下行=${down_mbps}Mbps(硬件${down_kbps_total}kbps) 上行=${up_mbps}Mbps(硬件${up_kbps_total}kbps)"
 	return 0
 }
 
