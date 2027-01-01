@@ -435,7 +435,21 @@ build_static_rules() {
 }
 
 build_dscp_rules() {
-	local id idx raw v list upq downq oldifs
+	local id idx raw v list upq downq ctval oldifs
+
+	# 1) connections already classified by an explicit DSCP mark:
+	# ct mark bits 8..11 store 0x800 | queue id so the reply direction
+	# (e.g. server -> client download packets without DSCP) inherits the queue.
+	for id in 0 1 2 3 4 5 6 7; do
+		upq=$((23 - id))
+		downq=$((55 - id))
+		ctval=$((2048 + id * 256))
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf00 == $ctval $(mark_set "$upq")"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ct mark & 0xf00 == $ctval $(mark_set "$downq")"
+	done
+
+	# 2) fresh DSCP marks take strict priority over all other rules
+	# (DSCP 0 means unmarked and is intentionally skipped so it falls through).
 	oldifs=$IFS
 	for id in 7 6 5 4 3 2 1 0; do
 		idx=$(find_queue_idx "$id") || continue
@@ -446,18 +460,20 @@ build_dscp_rules() {
 		for v in $raw; do
 			v=$(echo "$v" | tr -d ' ')
 			case "$v" in ''|*[!0-9]*) continue ;; esac
-			[ "$v" -ge 0 ] 2>/dev/null && [ "$v" -le 63 ] || continue
+			[ "$v" -ge 1 ] 2>/dev/null && [ "$v" -le 63 ] || continue
 			list="${list:+$list, }$v"
 		done
 		IFS=$oldifs
 		[ -n "$list" ] || continue
 		upq=$((23 - id))
 		downq=$((55 - id))
-		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } $(mark_set "$upq")"
-		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } $(mark_set "$upq")"
-		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } $(mark_set "$downq")"
-		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } $(mark_set "$downq")"
+		ctval=$((2048 + id * 256))
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $upq return"
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $upq return"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $downq return"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } ct mark set (ct mark & 0xfffff0ff) | $ctval meta mark set (meta mark & 0xffffffc0) | $downq return"
 	done
+	IFS=$oldifs
 }
 
 build_rules() {
@@ -468,14 +484,15 @@ build_rules() {
 	append_rule 'iifname "br-lan" meta mark & 0x80 == 0 meta mark set meta mark & 0xffffffc0'
 	append_rule 'oifname "br-lan" meta mark & 0x80 == 0 meta mark set meta mark & 0xffffffc0'
 
-	# dynamic UPNP description rules first
+	# strict DSCP classification first: any configured non-zero DSCP wins,
+	# including small packets/ACKs, and is inherited by reply direction via ct mark
+	build_dscp_rules
+
+	# dynamic UPNP description rules
 	build_upnp_rules
 
 	# user rules in configured order
 	build_static_rules
-
-	# DSCP mapping
-	build_dscp_rules
 
 	# built-in small packet rule: UDP/ICMP <= 256 bytes -> Q6
 	local q6up=17 q6down=49
