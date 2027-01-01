@@ -431,7 +431,7 @@ function queuesPaneHtml() {
 
 function rulesPaneHtml() {
 	return '<div class="mq-pane" data-pane="rules">' +
-		'<div class="mq-card">' +
+		'<div class="mq-card" style="margin-bottom:14px">' +
 			'<div class="mq-card-head"><div><div class="mq-card-title">规则组</div><div class="mq-card-desc">本板块的目的，是为了让同时有多种协议与多队列等级设置需求的同一客户端或应用能够方便的进行整合管理，不需要在队列中来回设置，比如PS5客户端需要进行游戏小包设置为Q6队列以及游戏下载Q1队列，将他们同时放入一个规则组中可以减少配置需要的步骤</div></div><button type="button" class="mq-btn mq-add-group">+ 添加规则</button></div>' +
 			'<div class="mq-card-body"><div class="mq-rule-list">' + ruleGroupRows() + '</div></div>' +
 		'</div>' +
@@ -599,6 +599,155 @@ function dscpHtml(value) {
 	return '<div class="mq-dscp-row"><label>DSCP(多个DSCP值用英文逗号隔开)：</label><input class="mq-input" data-role="dscp" value="' + esc(value) + '" placeholder="如 46,44"></div>';
 }
 
+// ---- 规则冲突校验（保存时触发）----
+// 逐级比较：协议 → 目标端口 → 目标地址/域名 → UPnP 描述 → 源端口 / 源 IP / 源 MAC
+function cfNorm(v) {
+	return String(v == null ? '' : v).trim().toLowerCase();
+}
+function cfProtoOverlap(a, b) {
+	var x = cfNorm(a), y = cfNorm(b);
+	if (x === 'tcp' && y === 'udp') return false;
+	if (x === 'udp' && y === 'tcp') return false;
+	return true;
+}
+// 两条规则只有在“所有区分维度都相同（含同为空）”时才视为冲突；不同队列才有意义
+function cfCheckPair(a, b) {
+	if (!a || !b || a === b)
+		return null;
+	if (String(a.queue) === String(b.queue))
+		return null;
+	if (!cfProtoOverlap(a.proto, b.proto))
+		return null;
+	if (cfNorm(a.dstPort) !== cfNorm(b.dstPort))
+		return null;
+	if (cfNorm(a.dstAddr) !== cfNorm(b.dstAddr))
+		return null;
+	if (cfNorm(a.upnpDesc) !== cfNorm(b.upnpDesc))
+		return null;
+	if (cfNorm(a.srcPort) !== cfNorm(b.srcPort))
+		return null;
+	if (cfNorm(a.srcIp) !== cfNorm(b.srcIp))
+		return null;
+	if (cfNorm(a.srcMac) !== cfNorm(b.srcMac))
+		return null;
+	var fields = [];
+	['dstPort', 'dstAddr', 'upnpDesc', 'srcPort', 'srcIp', 'srcMac'].forEach(function(f) {
+		if (cfNorm(a[f]) !== '')
+			fields.push(f);
+	});
+	return { other: b, fields: fields };
+}
+// 冲突规则在所属队列内的序号（1 起）
+function cfQueueNo(rule) {
+	var n = 0;
+	for (var i = 0; i < SAMPLE.rules.length; i++) {
+		if (String(SAMPLE.rules[i].queue) === String(rule.queue)) {
+			n++;
+			if (SAMPLE.rules[i] === rule)
+				return n;
+		}
+	}
+	return 0;
+}
+function cfIsBlank(r) {
+	return ['dstPort', 'dstAddr', 'upnpDesc', 'srcPort', 'srcIp', 'srcMac'].every(function(f) {
+		return cfNorm(r[f]) === '';
+	});
+}
+function cfRuleBrief(r) {
+	var parts = [];
+	if (cfNorm(r.dstAddr)) parts.push(r.dstAddr);
+	if (cfNorm(r.dstPort)) parts.push('端口 ' + r.dstPort);
+	if (cfNorm(r.upnpDesc)) parts.push('UPnP「' + r.upnpDesc + '」');
+	if (cfNorm(r.srcIp)) parts.push('源 ' + r.srcIp);
+	if (cfNorm(r.srcMac)) parts.push('源MAC ' + r.srcMac);
+	if (cfNorm(r.srcPort)) parts.push('源端口 ' + r.srcPort);
+	return parts.join(' · ') || '（空规则）';
+}
+function cfMarkRow(list, body, rule, fields) {
+	var idx = list.indexOf(rule);
+	if (idx < 0)
+		return;
+	var rowEl = body.querySelector('.mq-rm-row[data-idx="' + idx + '"]');
+	if (!rowEl)
+		return;
+	rowEl.classList.add('mq-rm-err');
+	(fields || []).forEach(function(f) {
+		var el = rowEl.querySelector('[data-field="' + f + '"]');
+		if (el)
+			el.classList.add('mq-field-err');
+	});
+}
+function cfClearMarks(body) {
+	Array.prototype.forEach.call(body.querySelectorAll('.mq-field-err'), function(el) { el.classList.remove('mq-field-err'); });
+	Array.prototype.forEach.call(body.querySelectorAll('.mq-rm-err'), function(el) { el.classList.remove('mq-rm-err'); });
+	var box = body.querySelector('.mq-rule-conflict-box');
+	if (box && box.parentNode)
+		box.parentNode.removeChild(box);
+}
+// 对整个弹窗的规则做一遍冲突检查；有冲突时标红字段并在底部给出红字提示，返回 false
+function cfValidateRules(list, body) {
+	cfClearMarks(body);
+	var issues = [];
+	list.forEach(function(a) {
+		if (cfIsBlank(a)) {
+			issues.push({ text: '存在空规则：请至少填写目标端口、目标地址、UPnP 描述、源 IP / MAC / 端口中的一项', rule: a, fields: [] });
+			return;
+		}
+		for (var i = 0; i < SAMPLE.rules.length; i++) {
+			var b = SAMPLE.rules[i];
+			if (b === a)
+				continue;
+			var hit = cfCheckPair(a, b);
+			if (!hit)
+				continue;
+			var no = cfQueueNo(b);
+			issues.push({
+				text: '该项与 Q' + b.queue + ' 的第 ' + no + ' 条规则冲突，请增加其它细则或前往该队列修改删除相应规则',
+				detail: 'Q' + b.queue + ' 第 ' + no + ' 条：' + cfRuleBrief(b),
+				rule: a,
+				other: b,
+				fields: hit.fields
+			});
+			break;
+		}
+	});
+	if (!issues.length)
+		return true;
+	issues.forEach(function(it) {
+		cfMarkRow(list, body, it.rule, it.fields);
+		if (it.other && list.indexOf(it.other) >= 0)
+			cfMarkRow(list, body, it.other, it.fields);
+	});
+	var box = document.createElement('div');
+	box.className = 'mq-rule-conflict-box';
+	box.innerHTML = issues.map(function(it) {
+		return '<div class="mq-rule-conflict-line">' + esc(it.text) +
+			(it.detail ? '<span class="mq-rule-conflict-detail">（' + esc(it.detail) + '）</span>' : '') + '</div>';
+	}).join('');
+	body.appendChild(box);
+	return false;
+}
+// 全局校验（点击“保存并应用”前）：找出所有跨队列冲突与空规则
+function cfFindGlobalConflicts() {
+	var list = SAMPLE.rules || [];
+	var issues = [];
+	for (var i = 0; i < list.length; i++) {
+		if (cfIsBlank(list[i])) {
+			issues.push('存在空规则：请至少填写目标端口、目标地址、UPnP 描述、源 IP / MAC / 端口中的一项');
+			continue;
+		}
+		for (var j = i + 1; j < list.length; j++) {
+			var hit = cfCheckPair(list[i], list[j]);
+			if (!hit)
+				continue;
+			var a = list[i], b = list[j];
+			issues.push('Q' + a.queue + ' 的规则与 Q' + b.queue + ' 的第 ' + cfQueueNo(b) + ' 条规则冲突（' + cfRuleBrief(b) + '）');
+		}
+	}
+	return issues;
+}
+
 function rulesTableHtml(mode, key, dscp) {
 	var isGroup = mode === 'group';
 	var dscpRow = isGroup ? dscpHtml(dscp) : '';
@@ -652,7 +801,7 @@ function queueRulesModalHtml(q) {
 				'</div>' +
 			'</div>' +
 			'<div class="mq-modal-body mq-rules-body"></div>' +
-			'<div class="mq-modal-foot"><button type="button" class="mq-btn" data-modal-close>关闭</button><button type="button" class="mq-btn mq-btn-primary" data-modal-close>保存</button></div>' +
+			'<div class="mq-modal-foot"><button type="button" class="mq-btn" data-modal-close>关闭</button><button type="button" class="mq-btn mq-btn-primary mq-rules-save">保存</button></div>' +
 		'</div>' +
 	'</div>';
 }
@@ -677,6 +826,13 @@ function openQueueRules(root, id) {
 	var body = modal.querySelector('.mq-rules-body');
 	root.appendChild(mask);
 
+	var beforeRules = clone(SAMPLE.rules || []);
+	var saved = false;
+	function rollback() {
+		SAMPLE.rules.length = 0;
+		clone(beforeRules).forEach(function(r) { SAMPLE.rules.push(r); });
+	}
+
 	function rows() {
 		return SAMPLE.rules.filter(function(r) { return r.queue === q.id; });
 	}
@@ -697,6 +853,7 @@ function openQueueRules(root, id) {
 		var r = rows()[idx];
 		if (r)
 			r[field] = e.target.value;
+		cfClearMarks(body);
 	}
 	body.addEventListener('input', handleField);
 	body.addEventListener('change', handleField);
@@ -736,12 +893,21 @@ function openQueueRules(root, id) {
 		});
 	});
 
+	modal.querySelector('.mq-rules-save').addEventListener('click', function() {
+		if (cfValidateRules(rows(), body)) {
+			saved = true;
+			close();
+		}
+	});
+
 	function onKey(e) {
 		if (!root.querySelector('.mq-confirm-mask') && (e.key === 'Escape' || e.key === 'Esc'))
 			close();
 	}
 	function close() {
 		document.removeEventListener('keydown', onKey);
+		if (!saved)
+			rollback();
 		if (mask.parentNode)
 			mask.parentNode.removeChild(mask);
 	}
@@ -767,7 +933,7 @@ function groupRulesModalHtml(g) {
 				'</div>' +
 			'</div>' +
 			'<div class="mq-modal-body mq-rules-body"></div>' +
-			'<div class="mq-modal-foot"><button type="button" class="mq-btn" data-modal-close>关闭</button><button type="button" class="mq-btn mq-btn-primary" data-modal-close>保存</button></div>' +
+			'<div class="mq-modal-foot"><button type="button" class="mq-btn" data-modal-close>关闭</button><button type="button" class="mq-btn mq-btn-primary mq-rules-save">保存</button></div>' +
 		'</div>' +
 	'</div>';
 }
@@ -789,6 +955,17 @@ function openGroupRules(root, name) {
 	var descInput = modal.querySelector('[data-role="group-desc"]');
 	root.appendChild(mask);
 
+	var beforeRules = clone(SAMPLE.rules || []);
+	var beforeDesc = g.desc || '';
+	var beforeDscp = g.dscp || '';
+	var saved = false;
+	function rollback() {
+		SAMPLE.rules.length = 0;
+		clone(beforeRules).forEach(function(r) { SAMPLE.rules.push(r); });
+		g.desc = beforeDesc;
+		g.dscp = beforeDscp;
+	}
+
 	function rows() {
 		return SAMPLE.rules.filter(function(r) { return r.group === g.name; });
 	}
@@ -805,6 +982,7 @@ function openGroupRules(root, name) {
 	function handleField(e) {
 		var field = e.target.getAttribute('data-field');
 		var role = e.target.getAttribute('data-role');
+		cfClearMarks(body);
 		if (role === 'dscp') {
 			g.dscp = e.target.value;
 			return;
@@ -862,12 +1040,24 @@ function openGroupRules(root, name) {
 		});
 	});
 
+	modal.querySelector('.mq-rules-save').addEventListener('click', function() {
+		if (cfValidateRules(rows(), body)) {
+			saved = true;
+			close();
+		}
+	});
+
 	function onKey(e) {
 		if (!root.querySelector('.mq-confirm-mask') && (e.key === 'Escape' || e.key === 'Esc'))
 			close();
 	}
 	function close() {
 		document.removeEventListener('keydown', onKey);
+		if (!saved) {
+			rollback();
+			descInput.value = g.desc;
+			rerender();
+		}
 		if (mask.parentNode)
 			mask.parentNode.removeChild(mask);
 	}
@@ -1248,6 +1438,11 @@ function bindActions(root) {
 		applyBtn.addEventListener('click', function() {
 			if (applyBtn.disabled)
 				return;
+			var cfIssues = cfFindGlobalConflicts();
+			if (cfIssues.length) {
+				window.alert('存在规则冲突，无法应用：\n' + cfIssues.slice(0, 3).join('\n') + (cfIssues.length > 3 ? '\n…共 ' + cfIssues.length + ' 处' : '') + '\n请进入对应队列的规则设置中修改。');
+				return;
+			}
 			var orig = applyBtn.textContent;
 			applyBtn.disabled = true;
 			applyBtn.textContent = '应用中…';

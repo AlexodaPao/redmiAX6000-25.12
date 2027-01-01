@@ -12,6 +12,7 @@ STATS=/tmp/mtk_qos_stats.json
 RULES=/tmp/mtk_qos_rules.nft
 BASE=/tmp/mtk_qos_base.nft
 DOMAINS=/tmp/mtk_qos_domains.txt
+RULES_ORDER=/tmp/mtk_qos_rules_order.tsv
 UPNP_RULES=/tmp/mtk_qos_upnp_rules.txt
 UPNP_LEASES=/tmp/mtk_qos_upnp_leases.txt
 DHCP_LEASES=/tmp/dhcp.leases
@@ -420,9 +421,44 @@ build_rule_for() {
 	done
 }
 
+specificity_score() {
+	local proto="$1" mac="$2" ip="$3" sport="$4" daddr="$5" dport="$6" pc s=0 pfx
+	pc=$(proto_canon "$proto")
+	[ "$pc" != "both" ] && s=$((s + 1))
+	[ -n "$mac" ] && s=$((s + 2))
+	[ -n "$ip" ] && s=$((s + 2))
+	[ -n "$sport" ] && s=$((s + 1))
+	if [ -n "$daddr" ]; then
+		if is_ip4 "$daddr"; then
+			case "$daddr" in
+				*/*) pfx="${daddr##*/}" ;;
+				*) pfx=32 ;;
+			esac
+			case "$pfx" in
+				''|*[!0-9]*) s=$((s + 4)) ;;
+				*) if [ "$pfx" -ge 31 ]; then s=$((s + 5)); else s=$((s + 4)); fi ;;
+			esac
+		elif is_ip6 "$daddr"; then
+			case "$daddr" in
+				*/*) pfx="${daddr##*/}" ;;
+				*) pfx=128 ;;
+			esac
+			case "$pfx" in
+				''|*[!0-9]*) s=$((s + 4)) ;;
+				*) if [ "$pfx" -ge 127 ]; then s=$((s + 5)); else s=$((s + 4)); fi ;;
+			esac
+		else
+			s=$((s + 5))
+		fi
+	fi
+	[ -n "$dport" ] && s=$((s + 3))
+	echo "$s"
+}
+
 build_static_rules() {
 	: > "$DOMAINS"
-	local i=0 q proto mac ip sport daddr dport updesc others
+	local i=0 q proto mac ip sport daddr dport updesc others score
+	: > "$RULES_ORDER"
 	while [ "$i" -lt 200 ]; do
 		q=$(JGET "@.rules[$i].queue")
 		[ -n "$q" ] || break
@@ -438,9 +474,33 @@ build_static_rules() {
 			i=$((i + 1))
 			continue
 		fi
-		build_rule_for "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport"
+		score=$(specificity_score "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport")
+		printf '%s|%s|%s|%s|%s|%s|%s|%s\n' "$score" "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport" >> "$RULES_ORDER"
 		i=$((i + 1))
 	done
+	[ -s "$RULES_ORDER" ] || return 0
+	# stable descending by specificity; ties keep config order
+	awk -F '|' '{
+		n++; line[n] = $0
+	}
+	END {
+		for (i = 1; i <= n; i++) {
+			cur = line[i]
+			cs = cur + 0
+			j = i - 1
+			while (j >= 1) {
+				split(line[j], f, "\\|")
+				if (f[1] + 0 < cs) { line[j + 1] = line[j]; j-- } else break
+			}
+			line[j + 1] = cur
+		}
+		for (i = 1; i <= n; i++) print line[i]
+	}' "$RULES_ORDER" > "$RULES_ORDER.sorted"
+	while IFS='|' read -r score q proto mac ip sport daddr dport; do
+		[ -n "$q" ] || continue
+		build_rule_for "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport"
+	done < "$RULES_ORDER.sorted"
+	rm -f "$RULES_ORDER" "$RULES_ORDER.sorted"
 }
 
 build_dscp_rules() {
