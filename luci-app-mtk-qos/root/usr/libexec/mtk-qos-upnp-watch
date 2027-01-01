@@ -2,10 +2,14 @@
 # Watch miniupnpd lease file and refresh QoS rules when UPnP mappings change.
 
 PROG=/usr/libexec/mtk-qos
-CONFIG=/etc/mtk_qos/config.json
 STATE=/tmp/mtk_qos_upnp.sig
+QSTATE=/tmp/mtk_qos.state
 LEASE=/var/run/miniupnpd.leases
 NFT=/usr/sbin/nft
+
+lease_sig() {
+	cat "$LEASE" 2>/dev/null | md5sum | awk '{print $1}'
+}
 
 sleep 2
 i=0
@@ -15,17 +19,25 @@ while [ ! -d /sys/kernel/debug/hnat ] && [ "$i" -lt 15 ]; do
 done
 
 while true; do
-	enabled=$(jsonfilter -i "$CONFIG" -e '@.global.enabled' 2>/dev/null)
-	if [ "$enabled" = "true" ]; then
-		sig=$(cat "$LEASE" 2>/dev/null | md5sum | awk '{print $1}')
+	if [ "$(cat "$QSTATE" 2>/dev/null)" = "1" ]; then
+		sig=$(lease_sig)
 		old=$(cat "$STATE" 2>/dev/null)
 		if [ "$sig" != "$old" ]; then
-			echo "$sig" > "$STATE"
+			# debounce burst updates (e.g. an app creating several mappings at startup)
+			n=0
+			while [ "$n" -lt 3 ]; do
+				sleep 1
+				now=$(lease_sig)
+				[ "$now" = "$sig" ] && break
+				sig="$now"
+				n=$((n + 1))
+			done
 			if "$NFT" list table inet mtk_qos >/dev/null 2>&1; then
 				"$PROG" refresh >/dev/null 2>&1
 			else
 				"$PROG" apply >/dev/null 2>&1
 			fi
+			[ $? -eq 0 ] && echo "$sig" > "$STATE"
 		elif ! "$NFT" list table inet mtk_qos >/dev/null 2>&1; then
 			"$PROG" apply >/dev/null 2>&1
 		fi
