@@ -1,0 +1,485 @@
+'use strict';
+
+import { access, open, popen, readfile, writefile } from 'fs';
+
+const CFG_PATH = '/etc/mtk_qos/config.json';
+const LEASE_UPNP = '/var/run/miniupnpd.leases';
+const DHCP_LEASES = '/tmp/dhcp.leases';
+const RATE_FILE = '/tmp/mtk_qos_rate.json';
+const LOG_FILE = '/tmp/mtk_qos.log';
+const HNAT_STATS = '/sys/kernel/debug/hnat/hnat_stats';
+
+function read_text(path) {
+	let data = null;
+	try {
+		data = readfile(path);
+	} catch (e) {
+		data = null;
+	}
+	return data == null ? '' : data;
+}
+
+function read_config() {
+	const raw = read_text(CFG_PATH);
+	if (!length(trim(raw)))
+		return null;
+	try {
+		return json(raw);
+	} catch (e) {
+		return null;
+	}
+}
+
+function read_clients() {
+	const list = [];
+	const seen = {};
+	const raw = read_text(DHCP_LEASES);
+
+	for (let line in split(raw, '\n')) {
+		line = trim(line);
+		if (!length(line))
+			continue;
+		const p = split(line, ' ', 5);
+		if (length(p) < 4)
+			continue;
+		const mac = lc(p[1]);
+		const ip = p[2];
+		const name = (p[3] == '*' || p[3] == '') ? '' : p[3];
+		if (seen[mac] == null) {
+			const item = { name: name || uc(mac), mac: uc(mac), ipv4: ip, ipv6: '' };
+			seen[mac] = item;
+			push(list, item);
+		} else if (!length(seen[mac].ipv4)) {
+			seen[mac].ipv4 = ip;
+		}
+	}
+
+	// odhcpd IPv6 leases (best effort)
+	const h6 = read_text('/tmp/hosts/odhcpd');
+	for (let line in split(h6, '\n')) {
+		line = trim(line);
+		if (!length(line))
+			continue;
+		const p = split(line, ' ', 4);
+		if (length(p) < 3)
+			continue;
+		const ip6 = p[0];
+		const mac = lc(p[2]);
+		if (seen[mac] != null && !length(seen[mac].ipv6) && index(ip6, ':') >= 0)
+			seen[mac].ipv6 = ip6;
+	}
+
+	return list;
+}
+
+function client_by_ip(clients, ip) {
+	for (let c in clients)
+		if (c.ipv4 == ip)
+			return c;
+	return null;
+}
+
+function queue_for_desc(cfg, desc) {
+	const d = lc(trim(desc == null ? '' : desc));
+	if (!length(d))
+		return null;
+	for (let r in (cfg.rules || [])) {
+		if (lc(trim(r.upnpDesc == null ? '' : r.upnpDesc)) == d)
+			return +r.queue;
+	}
+	return null;
+}
+
+function fmt_left(expiry, now) {
+	if (!expiry || expiry <= 0)
+		return '永久';
+	let left = expiry - now;
+	if (left <= 0)
+		return '已过期';
+	if (left >= 86400)
+		return sprintf('%d天 %02d:%02d', int(left / 86400), int((left % 86400) / 3600), int((left % 3600) / 60));
+	if (left >= 3600)
+		return sprintf('%02d:%02d:%02d', int(left / 3600), int((left % 3600) / 60), left % 60);
+	return sprintf('%02d:%02d', int(left / 60), left % 60);
+}
+
+function read_upnp(cfg, clients) {
+	const requests = [];
+	const mappings = [];
+	const raw = read_text(LEASE_UPNP);
+	const now = time();
+
+	for (let line in split(raw, '\n')) {
+		line = trim(line);
+		if (!length(line))
+			continue;
+		const p = split(line, ':', 6);
+		if (length(p) < 6)
+			continue;
+		const proto = uc(p[0]);
+		const ext = +p[1];
+		const ip = p[2];
+		const inner = +p[3];
+		const expiry = +p[4];
+		if (expiry > 0 && expiry <= now)
+			continue;
+		const desc = trim(p[5]);
+		const c = client_by_ip(clients, ip);
+		const clientName = c ? c.name : ip;
+		const clientMac = c ? c.mac : '';
+		const q = queue_for_desc(cfg, desc);
+
+		push(requests, {
+			desc: desc,
+			proto: proto,
+			ext: ext,
+			client: clientName,
+			ip: ip,
+			mac: clientMac,
+			inner: inner
+		});
+
+		push(mappings, {
+			desc: desc,
+			proto: proto,
+			ext: ext,
+			client: clientName,
+			ip: ip,
+			inner: inner,
+			queue: q,
+			left: fmt_left(expiry, now)
+		});
+	}
+
+	return { requests: requests, mappings: mappings, signature: raw };
+}
+
+function fmt_uptime(sec) {
+	sec = int(sec);
+	const h = int(sec / 3600);
+	const m = int((sec % 3600) / 60);
+	const s = sec % 60;
+	return sprintf('%02d:%02d:%02d', h, m, s);
+}
+
+function fmt_bytes(b) {
+	if (b >= 1099511627776)
+		return sprintf('%.2f TB', b / 1099511627776.0);
+	if (b >= 1073741824)
+		return sprintf('%.1f GB', b / 1073741824.0);
+	if (b >= 1048576)
+		return sprintf('%.1f MB', b / 1048576.0);
+	if (b >= 1024)
+		return sprintf('%.1f KB', b / 1024.0);
+	if (b > 0)
+		return sprintf('%d B', b);
+	return '0 MB';
+}
+
+function hex2num(s) {
+	let v = 0;
+	for (let i = 0; i < length(s); i++) {
+		const d = index('0123456789abcdef', lc(substr(s, i, 1)));
+		if (d < 0)
+			return 0;
+		v = v * 16 + d;
+	}
+	return v;
+}
+
+function read_hnat_qbytes() {
+	const qbytes = {};
+	const ids = [7, 6, 5, 4, 3, 2, 1, 0];
+	for (let id in ids)
+		qbytes[id] = 0;
+
+	const raw = read_text('/sys/kernel/debug/hnat/all_entry');
+	for (let line in split(raw, '\n')) {
+		const mb = match(line, /^bytes=(\d+)/);
+		const mi = match(line, /info2=0x([0-9a-fA-F]+)/);
+		if (!mb || !mi)
+			continue;
+		const b = +mb[1] || 0;
+		const info2 = mi[1];
+		const low = length(info2) >= 2 ? substr(info2, length(info2) - 2) : info2;
+		const qid = hex2num(low) & 0x7f;
+		let id = null;
+		if (qid >= 16 && qid <= 23)
+			id = 23 - qid;
+		else if (qid >= 48 && qid <= 55)
+			id = 55 - qid;
+		if (id != null && id >= 0 && id <= 7)
+			qbytes[id] += b;
+	}
+	return qbytes;
+}
+
+function read_wan_bytes(which) {
+	const raw = read_text('/sys/class/net/pppoe-wan/statistics/' + which + '_bytes');
+	if (length(trim(raw)))
+		return +trim(raw);
+	const raw2 = read_text('/sys/class/net/wan/statistics/' + which + '_bytes');
+	return +trim(raw2) || 0;
+}
+
+function get_status_data(cfg, clients, upnp) {
+	const now = time();
+	const uptimeRaw = split(trim(read_text('/proc/uptime')), ' ');
+	const uptime = fmt_uptime(+(uptimeRaw[0] || 0));
+
+	let ppeConn = 0;
+	let ppeTotal = 0;
+	for (let line in split(read_text(HNAT_STATS), '\n')) {
+		const m = match(line, /entry num=(\d+),\s*BIND state num=(\d+)/);
+		if (m) {
+			ppeTotal += +m[1];
+			ppeConn += +m[2];
+		}
+	}
+
+	const rxB = read_wan_bytes('rx');
+	const txB = read_wan_bytes('tx');
+
+	const qbytes = read_hnat_qbytes();
+	let totalBytes = 0;
+	const ids = [7, 6, 5, 4, 3, 2, 1, 0];
+	for (let id in ids)
+		totalBytes += qbytes[id] || 0;
+
+	let prev = null;
+	const prevRaw = read_text(RATE_FILE);
+	if (length(trim(prevRaw))) {
+		try {
+			prev = json(prevRaw);
+		} catch (e) {
+			prev = null;
+		}
+	}
+
+	let rxMbps = 0;
+	let txMbps = 0;
+	const qrate = {};
+	for (let id in ids)
+		qrate[id] = 0;
+
+	if (prev && prev.t && now > prev.t && (now - prev.t) <= 30) {
+		const dt = now - prev.t;
+		const drx = rxB - (+prev.rx || 0);
+		const dtx = txB - (+prev.tx || 0);
+		if (drx >= 0) rxMbps = drx * 8.0 / 1000000.0 / dt;
+		if (dtx >= 0) txMbps = dtx * 8.0 / 1000000.0 / dt;
+		for (let id in ids) {
+			const old = prev.q ? (+prev.q[id] || 0) : 0;
+			const delta = (qbytes[id] || 0) - old;
+			if (delta >= 0)
+				qrate[id] = delta * 8.0 / 1000000.0 / dt;
+		}
+	}
+
+	// store current sample
+	writefile(RATE_FILE, sprintf('%J', { t: now, rx: rxB, tx: txB, q: qbytes }));
+
+	const queues = [];
+	for (let id in ids) {
+		const b = qbytes[id] || 0;
+		push(queues, {
+			id: id,
+			volume: fmt_bytes(b),
+			volumePct: totalBytes > 0 ? sprintf('%.2f', b * 100.0 / totalBytes) : '0',
+			rateMbps: sprintf('%.2f', qrate[id])
+		});
+	}
+
+	let upnpDaemon = false;
+	const pp = popen('pidof miniupnpd 2>/dev/null');
+	if (pp) {
+		const pidline = pp.read('line');
+		upnpDaemon = length(trim(pidline || '')) > 0;
+		pp.close();
+	}
+
+	const status = {
+		ppe: true,
+		running: !!(cfg.global && cfg.global.enabled),
+		ppeConn: ppeConn,
+		ppeTotal: ppeTotal,
+		ppeEntries: ppeConn,
+		ppeMax: ppeTotal,
+		qdmaQueues: 8,
+		flowCount: ppeConn,
+		uptime: uptime,
+		rxMbps: sprintf('%.2f', rxMbps),
+		txMbps: sprintf('%.2f', txMbps),
+		dnsIps: 0,
+		dnsDomains: 0,
+		upnpActive: length(upnp.mappings),
+		upnpDaemon: upnpDaemon
+	};
+
+	const logs = [];
+	const logRaw = read_text(LOG_FILE);
+	for (let line in split(logRaw, '\n')) {
+		line = trim(line);
+		if (!length(line))
+			continue;
+		const m = match(line, /^(\S+)\s+\[(\w+)\]\s+(.*)$/);
+		if (m)
+			push(logs, [m[1], lc(m[2]), m[3]]);
+	}
+
+	return { status: status, queues: queues, logs: logs };
+}
+
+function build_full() {
+	const cfg = read_config();
+	if (!cfg)
+		return { error: '未找到配置文件 ' + CFG_PATH };
+
+	if (!cfg.version)
+		cfg.version = '0.0.1';
+
+	const clients = read_clients(cfg);
+	const upnp = read_upnp(cfg, clients);
+	const data = get_status_data(cfg, clients, upnp);
+
+	const queueDscp = {};
+	for (let q in (cfg.queues || [])) {
+		if (!length(q.desc)) q.desc = '';
+		queueDscp[q.id] = q.dscp == null ? '' : '' + q.dscp;
+	}
+	const rules = [];
+	for (let r in (cfg.rules || [])) {
+		push(rules, {
+			group: r.group == null ? '' : r.group,
+			queue: +r.queue,
+			proto: r.proto || 'TCP&UDP',
+			srcMac: r.srcMac == null ? '' : r.srcMac,
+			srcIp: r.srcIp == null ? '' : r.srcIp,
+			srcPort: r.srcPort == null ? '' : '' + r.srcPort,
+			dstAddr: r.dstAddr == null ? '' : r.dstAddr,
+			dstPort: r.dstPort == null ? '' : '' + r.dstPort,
+			upnpDesc: r.upnpDesc == null ? '' : r.upnpDesc
+		});
+	}
+	const groups = [];
+	for (let g in (cfg.ruleGroups || [])) {
+		push(groups, {
+			name: g.name || '',
+			icon: g.icon || '',
+			desc: g.desc || '',
+			dscp: g.dscp == null ? '' : '' + g.dscp
+		});
+	}
+
+	const queues = [];
+	for (let q in (cfg.queues || [])) {
+		let stat = null;
+		for (let s in data.queues)
+			if (+s.id == +q.id) { stat = s; break; }
+		push(queues, {
+			id: +q.id,
+			name: q.name || ('Q' + q.id),
+			desc: q.desc || '',
+			downMax: q.downMax == null ? '' : '' + q.downMax,
+			upMax: q.upMax == null ? '' : '' + q.upMax,
+			dscp: q.dscp == null ? '' : '' + q.dscp,
+			volume: stat ? stat.volume : '0 MB',
+			volumePct: stat ? stat.volumePct : 0,
+			rateMbps: stat ? stat.rateMbps : 0
+		});
+	}
+
+	return {
+		version: cfg.version || '0.0.1',
+		global: cfg.global || {},
+		queues: queues,
+		queueDscp: queueDscp,
+		ruleGroups: groups,
+		rules: rules,
+		dhcpClients: clients,
+		upnpRequests: upnp.requests,
+		upnpMappings: upnp.mappings,
+		upnpSignature: upnp.signature,
+		status: data.status,
+		logs: data.logs,
+		flows: []
+	};
+}
+
+const methods = {
+	get_config: {
+		call: function(req) {
+			return build_full();
+		}
+	},
+
+	get_status: {
+		call: function(req) {
+			const cfg = read_config();
+			if (!cfg)
+				return { error: '未找到配置文件' };
+			const clients = read_clients(cfg);
+			const upnp = read_upnp(cfg, clients);
+			const data = get_status_data(cfg, clients, upnp);
+			return {
+				status: data.status,
+				queues: data.queues,
+				logs: data.logs,
+				upnpRequests: upnp.requests,
+				upnpMappings: upnp.mappings,
+				upnpSignature: upnp.signature
+			};
+		}
+	},
+
+	apply_config: {
+		args: { config: '' },
+		call: function(req) {
+			let cfg = null;
+			const raw = req.args ? req.args.config : null;
+			if (type(raw) == 'string') {
+				try {
+					cfg = json(raw);
+				} catch (e) {
+					return { ok: false, error: '配置 JSON 解析失败' };
+				}
+			} else if (raw != null) {
+				cfg = raw;
+			}
+			if (!cfg || cfg.global == null || cfg.queues == null || cfg.rules == null)
+				return { ok: false, error: '配置内容不完整' };
+
+			cfg.version = '0.0.1';
+			if (cfg.queueDscp != null && cfg.queues != null) {
+				for (let q in cfg.queues) {
+					if (cfg.queueDscp[q.id] !== undefined)
+						q.dscp = '' + cfg.queueDscp[q.id];
+				}
+			}
+			if (!cfg.global.defaultQueue)
+				cfg.global.defaultQueue = 2;
+
+			try {
+				writefile(CFG_PATH, sprintf('%J', cfg));
+			} catch (e) {
+				return { ok: false, error: '写入配置失败' };
+			}
+
+			const rc = system(['/usr/libexec/mtk-qos', 'apply']);
+			if (rc !== 0)
+				return { ok: false, error: '应用配置失败（退出码 ' + rc + '），请查看诊断日志' };
+			return { ok: true, message: '已保存并应用' };
+		}
+	},
+
+	reload: {
+		call: function(req) {
+			const rc = system(['/usr/libexec/mtk-qos', 'apply']);
+			if (rc !== 0)
+				return { ok: false, error: '应用配置失败（退出码 ' + rc + '）' };
+			return { ok: true, message: '队列已重载' };
+		}
+	}
+};
+
+return { 'luci.mtk_qos': methods };

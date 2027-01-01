@@ -1,0 +1,625 @@
+#!/bin/sh
+# MTK 8-level hardware QoS engine v0.0.1 (old HNAT / QDMA layout)
+# Reads /etc/mtk_qos/config.json, programs QDMA queues + nftables classification.
+
+CONFIG=/etc/mtk_qos/config.json
+HNAT=/sys/kernel/debug/hnat
+TABLE=mtk_qos
+NFT=/usr/sbin/nft
+LOG=/tmp/mtk_qos.log
+RULES=/tmp/mtk_qos_rules.nft
+BASE=/tmp/mtk_qos_base.nft
+DOMAINS=/tmp/mtk_qos_domains.txt
+UPNP_RULES=/tmp/mtk_qos_upnp_rules.txt
+UPNP_LEASES=/tmp/mtk_qos_upnp_leases.txt
+DHCP_LEASES=/tmp/dhcp.leases
+UPNP_LEASE_FILE=/var/run/miniupnpd.leases
+TAG="mtk-qos"
+
+log() {
+	local msg="$1"
+	local level="${2:-info}"
+	local t
+	t=$(date +%H:%M:%S)
+	echo "$t [$level] $msg" >> "$LOG"
+	if [ -f "$LOG" ]; then
+		tail -n 120 "$LOG" > "$LOG.tmp" 2>/dev/null && mv "$LOG.tmp" "$LOG"
+	fi
+}
+
+JGET() {
+	jsonfilter -i "$CONFIG" -e "$1" 2>/dev/null
+}
+
+is_uint() {
+	case "$1" in
+		''|*[!0-9]*|0[0-9]*) return 1 ;;
+	esac
+	return 0
+}
+
+is_ip4() {
+	echo "$1" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$'
+}
+
+is_ip6() {
+	case "$1" in
+		*:*)
+			echo "$1" | grep -Eq '^[0-9A-Fa-f:]+(/[0-9]{1,3})?$'
+			;;
+		*)
+			return 1
+			;;
+	esac
+}
+
+is_mac() {
+	echo "$1" | grep -Eq '^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$'
+}
+
+is_domain() {
+	echo "$1" | grep -Eq '^[A-Za-z0-9_]([A-Za-z0-9._-]*[A-Za-z0-9])?$'
+}
+
+is_port() {
+	echo "$1" | grep -Eq '^[0-9]{1,5}(-[0-9]{1,5})?$'
+}
+
+proto_canon() {
+	case "$1" in
+		TCP|tcp) echo tcp ;;
+		UDP|udp) echo udp ;;
+		*) echo both ;;
+	esac
+}
+
+find_queue_idx() {
+	local want="$1" i=0 v
+	while [ "$i" -lt 16 ]; do
+		v=$(JGET "@.queues[$i].id")
+		[ -n "$v" ] || return 1
+		[ "$v" = "$want" ] && { echo "$i"; return 0; }
+		i=$((i + 1))
+	done
+	return 1
+}
+
+queue_field() {
+	local id="$1" field="$2" idx
+	idx=$(find_queue_idx "$id") || { echo ""; return 1; }
+	JGET "@.queues[$idx].$field"
+}
+
+weight_for() {
+	case "$1" in
+		7) echo 15 ;;
+		6) echo 12 ;;
+		5) echo 10 ;;
+		4) echo 8 ;;
+		3) echo 6 ;;
+		2) echo 4 ;;
+		1) echo 2 ;;
+		*) echo 1 ;;
+	esac
+}
+
+write_hnat() {
+	local node="$1" value="$2"
+	[ -w "$HNAT/$node" ] || return 1
+	printf '%s' "$value" > "$HNAT/$node" 2>/dev/null
+}
+
+addr_for_mac() {
+	[ -f "$DHCP_LEASES" ] || return 0
+	awk -v m="$(echo "$1" | tr 'A-F' 'a-f')" 'tolower($2)==m { print $3; exit }' "$DHCP_LEASES" 2>/dev/null
+}
+
+# ---------------------------------------------------------------- QDMA / HNAT
+apply_qdma() {
+	[ -d "$HNAT" ] || { log "HNAT debugfs 不存在" error; return 1; }
+
+	local down_mbps up_mbps mode policy hook
+	down_mbps=$(JGET '@.global.downloadMbps')
+	up_mbps=$(JGET '@.global.uploadMbps')
+	is_uint "$down_mbps" || down_mbps=355
+	is_uint "$up_mbps" || up_mbps=55
+	[ "$down_mbps" -ge 1 ] && [ "$down_mbps" -le 1000 ] || down_mbps=355
+	[ "$up_mbps" -ge 1 ] && [ "$up_mbps" -le 1000 ] || up_mbps=55
+
+	mode=$(JGET '@.global.mode')
+	if [ "$mode" = "wrr" ]; then policy=wrr; else policy=sp; fi
+
+	hook=$(cat "$HNAT/hook_toggle" 2>/dev/null)
+	if [ "$hook" != "enabled" ]; then
+		write_hnat hook_toggle 0
+		sleep 3
+		write_hnat hook_toggle 1
+	fi
+	write_hnat hnat_setting "1 5"
+	write_hnat qos_toggle 1 || { log "无法启用 qos_toggle" error; return 1; }
+	write_hnat "qdma_sch2" "1 $policy $((up_mbps * 1000))" || { log "写 qdma_sch2 失败" error; return 1; }
+	write_hnat "qdma_sch3" "1 $policy $((down_mbps * 1000))" || { log "写 qdma_sch3 失败" error; return 1; }
+
+	local id upq downq weight dmax umax d_en u_en d_kbps u_kbps
+	for id in 7 6 5 4 3 2 1 0; do
+		upq=$((23 - id))
+		downq=$((55 - id))
+		weight=$(weight_for "$id")
+		dmax=$(queue_field "$id" downMax)
+		umax=$(queue_field "$id" upMax)
+		is_uint "$dmax" || dmax=0
+		is_uint "$umax" || umax=0
+		[ "$dmax" -le 1000 ] || dmax=1000
+		[ "$umax" -le 1000 ] || umax=1000
+		d_en=0
+		u_en=0
+		d_kbps=0
+		u_kbps=0
+		[ "$dmax" -gt 0 ] && { d_en=1; d_kbps=$((dmax * 1000)); }
+		[ "$umax" -gt 0 ] && { u_en=1; u_kbps=$((umax * 1000)); }
+		write_hnat "qdma_txq$upq" "2 0 0 $u_en $u_kbps $weight 1" || { log "写 qdma_txq$upq 失败" error; return 1; }
+		write_hnat "qdma_txq$downq" "3 0 0 $d_en $d_kbps $weight 1" || { log "写 qdma_txq$downq 失败" error; return 1; }
+	done
+
+	log "已下发 QDMA：模式=$policy 下行=${down_mbps}Mbps 上行=${up_mbps}Mbps"
+	return 0
+}
+
+reset_qdma() {
+	[ -d "$HNAT" ] || return 0
+	write_hnat qos_toggle 0
+	write_hnat qdma_sch2 "0 wrr 0"
+	write_hnat qdma_sch3 "0 wrr 0"
+	local id upq downq
+	for id in 7 6 5 4 3 2 1 0; do
+		upq=$((23 - id))
+		downq=$((55 - id))
+		write_hnat "qdma_txq$upq" "0 0 0 0 0 0 4"
+		write_hnat "qdma_txq$downq" "0 0 0 0 0 0 4"
+	done
+}
+
+# ---------------------------------------------------------------- nft builders
+append_rule() {
+	echo "add rule inet $TABLE classify $1" >> "$RULES"
+}
+
+mark_set() {
+	echo "meta mark set (meta mark & 0xffffffc0) | $1 return"
+}
+
+build_upnp_rules() {
+	: > "$UPNP_RULES"
+	local i=0 q desc proto pc
+	while [ "$i" -lt 200 ]; do
+		q=$(JGET "@.rules[$i].queue")
+		[ -n "$q" ] || break
+		desc=$(JGET "@.rules[$i].upnpDesc")
+		if [ -n "$desc" ]; then
+			proto=$(JGET "@.rules[$i].proto")
+			pc=$(proto_canon "$proto")
+			printf '%s\t%s\t%s\n' "$desc" "$q" "$pc" >> "$UPNP_RULES"
+		fi
+		i=$((i + 1))
+	done
+	[ -s "$UPNP_RULES" ] || return 0
+	[ -s "$UPNP_LEASE_FILE" ] || return 0
+
+	awk -F: -v now="$(date +%s)" 'NF >= 6 {
+		if ($5 + 0 > 0 && $5 + 0 <= now) next;
+		desc = $6;
+		for (i = 7; i <= NF; i++) desc = desc ":" $i;
+		print desc "\t" toupper($1) "\t" $3 "\t" $4
+	}' "$UPNP_LEASE_FILE" > "$UPNP_LEASES"
+
+	local rdesc rq rpc ldesc lproto lip lint
+	while IFS='	' read -r rdesc rq rpc; do
+		[ -n "$rdesc" ] || continue
+		case "$rq" in ''|*[!0-7]*) continue ;; esac
+		local want upq downq
+		want=$(printf '%s' "$rdesc" | tr 'A-Z' 'a-z' | sed 's/^ *//;s/ *$//')
+		upq=$((23 - rq))
+		downq=$((55 - rq))
+		while IFS='	' read -r ldesc lproto lip lint; do
+			[ -n "$ldesc" ] || continue
+			local got
+			got=$(printf '%s' "$ldesc" | tr 'A-Z' 'a-z' | sed 's/^ *//;s/ *$//')
+			[ "$got" = "$want" ] || continue
+			case "$lproto" in
+				TCP) lproto=tcp ;;
+				UDP) lproto=udp ;;
+				*) continue ;;
+			esac
+			if [ "$rpc" != "both" ] && [ "$rpc" != "$lproto" ]; then
+				continue
+			fi
+			is_port "$lint" || continue
+			if is_ip4 "$lip"; then
+				append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip saddr $lip $lproto sport $lint $(mark_set "$upq")"
+				append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip daddr $lip $lproto dport $lint $(mark_set "$downq")"
+			elif is_ip6 "$lip"; then
+				append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 saddr $lip $lproto sport $lint $(mark_set "$upq")"
+				append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 daddr $lip $lproto dport $lint $(mark_set "$downq")"
+			fi
+		done < "$UPNP_LEASES"
+	done < "$UPNP_RULES"
+}
+
+# proto_cond <canonical> <sport/dport tokens or empty>
+port_parts() {
+	# $1 = proto canonical, $2 = sport, $3 = dport
+	local pc="$1" sp="$2" dp="$3" out=""
+	if [ "$pc" = "both" ]; then
+		out="meta l4proto { tcp, udp }"
+		[ -n "$sp" ] && out="$out th sport $sp"
+		[ -n "$dp" ] && out="$out th dport $dp"
+		echo "$out"
+		return
+	fi
+	if [ -n "$sp" ]; then
+		out="$pc sport $sp"
+	fi
+	if [ -n "$dp" ]; then
+		if [ -n "$out" ]; then
+			out="$out $pc dport $dp"
+		else
+			out="$pc dport $dp"
+		fi
+	fi
+	[ -n "$out" ] || out="$pc"
+	echo "$out"
+}
+
+build_rule_for() {
+	local q="$1" proto="$2" mac="$3" ip="$4" sport="$5" daddr="$6" dport="$7"
+	case "$q" in ''|*[!0-7]*) return ;; esac
+	local pc dkind none fam
+	pc=$(proto_canon "$proto")
+
+	[ -n "$sport" ] && { is_port "$sport" || { log "跳过规则：无效源端口 $sport" warn; return; }; }
+	[ -n "$dport" ] && { is_port "$dport" || { log "跳过规则：无效目标端口 $dport" warn; return; }; }
+
+	local mac_given="$mac"
+	mac_given=""
+	if [ -n "$mac" ]; then
+		if is_mac "$mac"; then
+			mac_given=$(echo "$mac" | tr 'a-f' 'A-F')
+		else
+			log "跳过规则：无效源 MAC $mac" warn
+			return
+		fi
+	fi
+	if [ -n "$ip" ]; then
+		if ! is_ip4 "$ip" && ! is_ip6 "$ip"; then
+			log "跳过规则：无效源 IP $ip" warn
+			return
+		fi
+	elif [ -n "$mac_given" ]; then
+		ip=$(addr_for_mac "$mac_given")
+		if [ -n "$ip" ] && ! is_ip4 "$ip" && ! is_ip6 "$ip"; then
+			ip=""
+		fi
+	fi
+
+	dkind="none"
+	if [ -n "$daddr" ]; then
+		if is_ip4 "$daddr"; then
+			dkind="ip4"
+		elif is_ip6 "$daddr"; then
+			dkind="ip6"
+		elif is_domain "$daddr"; then
+			dkind="dom"
+			echo "$q $daddr" >> "$DOMAINS"
+		else
+			log "跳过规则：无效目标地址 $daddr" warn
+			return
+		fi
+	fi
+
+	local upq downq
+	upq=$((23 - q))
+	downq=$((55 - q))
+
+	# families to generate
+	local fams=""
+	if [ -n "$ip" ]; then
+		if is_ip4 "$ip"; then
+			[ "$dkind" = "ip6" ] && return
+			fams="ip"
+		else
+			[ "$dkind" = "ip4" ] && return
+			fams="ip6"
+		fi
+	else
+		if [ "$dkind" = "ip4" ]; then
+			fams="ip"
+		elif [ "$dkind" = "ip6" ]; then
+			fams="ip6"
+		elif [ "$dkind" = "dom" ]; then
+			fams="ip ip6"
+		else
+			fams="any"
+		fi
+	fi
+
+	local up_cond down_cond up_set down_set m
+	local up_ports down_ports port_any
+	port_any="$sport$dport"
+	up_ports=$(port_parts "$pc" "$sport" "$dport")
+	down_ports=$(port_parts "$pc" "$dport" "$sport")
+
+	for fam in $fams; do
+		local setname
+		if [ "$fam" = "any" ]; then
+			up_cond="iifname \"br-lan\" meta mark & 0x80 == 0"
+			[ -n "$mac_given" ] && up_cond="$up_cond ether saddr $mac_given"
+			up_cond="$up_cond $up_ports"
+			append_rule "$up_cond $(mark_set "$upq")"
+			if [ -n "$port_any" ]; then
+				down_cond="oifname \"br-lan\" meta mark & 0x80 == 0 $down_ports"
+				append_rule "$down_cond $(mark_set "$downq")"
+			fi
+			continue
+		fi
+		if [ "$fam" = "ip" ]; then
+			setname="mq_d4_q$q"
+		else
+			setname="mq_d6_q$q"
+		fi
+		up_cond="iifname \"br-lan\" meta mark & 0x80 == 0"
+		if [ -n "$ip" ] && [ "$fam" = "ip" ] && is_ip4 "$ip"; then
+			up_cond="$up_cond ip saddr $ip"
+		elif [ -n "$ip" ] && [ "$fam" = "ip6" ] && is_ip6 "$ip"; then
+			up_cond="$up_cond ip6 saddr $ip"
+		elif [ -z "$ip" ] && [ -n "$mac_given" ]; then
+			up_cond="$up_cond ether saddr $mac_given"
+		fi
+		if [ "$dkind" = "dom" ]; then
+			up_cond="$up_cond $fam daddr @$setname"
+		elif [ "$dkind" = "ip4" ] && [ "$fam" = "ip" ]; then
+			up_cond="$up_cond ip daddr $daddr"
+		elif [ "$dkind" = "ip6" ] && [ "$fam" = "ip6" ]; then
+			up_cond="$up_cond ip6 daddr $daddr"
+		fi
+		up_cond="$up_cond $up_ports"
+		append_rule "$up_cond $(mark_set "$upq")"
+
+		# download direction
+		down_cond="oifname \"br-lan\" meta mark & 0x80 == 0"
+		if [ -n "$ip" ]; then
+			if [ "$fam" = "ip" ] && is_ip4 "$ip"; then
+				down_cond="$down_cond ip daddr $ip"
+			elif [ "$fam" = "ip6" ] && is_ip6 "$ip"; then
+				down_cond="$down_cond ip6 daddr $ip"
+			else
+				continue
+			fi
+		fi
+		if [ "$dkind" = "dom" ]; then
+			down_cond="$down_cond $fam saddr @$setname"
+		elif [ "$dkind" = "ip4" ] && [ "$fam" = "ip" ]; then
+			down_cond="$down_cond ip saddr $daddr"
+		elif [ "$dkind" = "ip6" ] && [ "$fam" = "ip6" ]; then
+			down_cond="$down_cond ip6 saddr $daddr"
+		fi
+		down_cond="$down_cond $down_ports"
+		append_rule "$down_cond $(mark_set "$downq")"
+	done
+}
+
+build_static_rules() {
+	: > "$DOMAINS"
+	local i=0 q proto mac ip sport daddr dport updesc others
+	while [ "$i" -lt 200 ]; do
+		q=$(JGET "@.rules[$i].queue")
+		[ -n "$q" ] || break
+		proto=$(JGET "@.rules[$i].proto")
+		mac=$(JGET "@.rules[$i].srcMac")
+		ip=$(JGET "@.rules[$i].srcIp")
+		sport=$(JGET "@.rules[$i].srcPort")
+		daddr=$(JGET "@.rules[$i].dstAddr")
+		dport=$(JGET "@.rules[$i].dstPort")
+		updesc=$(JGET "@.rules[$i].upnpDesc")
+		others="$mac$ip$sport$daddr$dport"
+		if [ -n "$updesc" ] && [ -z "$others" ]; then
+			i=$((i + 1))
+			continue
+		fi
+		build_rule_for "$q" "$proto" "$mac" "$ip" "$sport" "$daddr" "$dport"
+		i=$((i + 1))
+	done
+}
+
+build_dscp_rules() {
+	local id idx raw v list upq downq oldifs
+	oldifs=$IFS
+	for id in 7 6 5 4 3 2 1 0; do
+		idx=$(find_queue_idx "$id") || continue
+		raw=$(JGET "@.queues[$idx].dscp")
+		[ -n "$raw" ] || continue
+		list=""
+		IFS=','
+		for v in $raw; do
+			v=$(echo "$v" | tr -d ' ')
+			case "$v" in ''|*[!0-9]*) continue ;; esac
+			[ "$v" -ge 0 ] 2>/dev/null && [ "$v" -le 63 ] || continue
+			list="${list:+$list, }$v"
+		done
+		IFS=$oldifs
+		[ -n "$list" ] || continue
+		upq=$((23 - id))
+		downq=$((55 - id))
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } $(mark_set "$upq")"
+		append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } $(mark_set "$upq")"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip dscp { $list } $(mark_set "$downq")"
+		append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 ip6 dscp { $list } $(mark_set "$downq")"
+	done
+}
+
+build_rules() {
+	: > "$RULES"
+	: > "$DOMAINS"
+
+	# normalise low 6 bits of mark on forwarded LAN traffic
+	append_rule 'iifname "br-lan" meta mark & 0x80 == 0 meta mark set meta mark & 0xffffffc0'
+	append_rule 'oifname "br-lan" meta mark & 0x80 == 0 meta mark set meta mark & 0xffffffc0'
+
+	# dynamic UPNP description rules first
+	build_upnp_rules
+
+	# user rules in configured order
+	build_static_rules
+
+	# DSCP mapping
+	build_dscp_rules
+
+	# built-in small packet rule: UDP/ICMP <= 256 bytes -> Q6
+	local q6up=17 q6down=49
+	append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 meta l4proto { udp, icmp, icmpv6 } meta length <= 256 $(mark_set "$q6up")"
+	append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 meta l4proto { udp, icmp, icmpv6 } meta length <= 256 $(mark_set "$q6down")"
+
+	# default queue (Q2 standard)
+	local dq dupq ddownq
+	dq=$(JGET '@.global.defaultQueue')
+	case "$dq" in ''|*[!0-7]*) dq=2 ;; esac
+	dupq=$((23 - dq))
+	ddownq=$((55 - dq))
+	append_rule "iifname \"br-lan\" meta mark & 0x80 == 0 $(mark_set "$dupq")"
+	append_rule "oifname \"br-lan\" meta mark & 0x80 == 0 $(mark_set "$ddownq")"
+
+	sort -u "$DOMAINS" > "$DOMAINS.tmp" 2>/dev/null && mv "$DOMAINS.tmp" "$DOMAINS"
+	awk '!seen[$0]++' "$RULES" > "$RULES.tmp" && mv "$RULES.tmp" "$RULES"
+}
+
+make_base_table() {
+	{
+		echo "table inet $TABLE {"
+		local id
+		for id in 0 1 2 3 4 5 6 7; do
+			echo "	set mq_d4_q$id { type ipv4_addr; flags timeout; }"
+			echo "	set mq_d6_q$id { type ipv6_addr; flags timeout; }"
+		done
+		echo "	chain classify {"
+		echo "		type filter hook forward priority mangle; policy accept;"
+		echo "	}"
+		echo "}"
+	} > "$BASE"
+}
+
+apply_nft() {
+	build_rules
+	"$NFT" delete table inet "$TABLE" 2>/dev/null
+	make_base_table
+	if ! "$NFT" -f "$BASE"; then
+		log "创建 nft 表失败" error
+		return 1
+	fi
+	if [ -s "$RULES" ]; then
+		if ! "$NFT" -f "$RULES"; then
+			log "加载 nft 分类规则失败" error
+			return 1
+		fi
+	fi
+	log "nft 分类规则已加载"
+	return 0
+}
+
+refresh_nft() {
+	"$NFT" list table inet "$TABLE" >/dev/null 2>&1 || return 0
+	build_rules
+	"$NFT" flush chain inet "$TABLE" classify || { log "清空 classify 链失败" error; return 1; }
+	[ -s "$RULES" ] && { "$NFT" -f "$RULES" || { log "刷新 nft 规则失败" error; return 1; }; }
+	return 0
+}
+
+# ---------------------------------------------------------------- dnsmasq nftset
+apply_dnsmasq() {
+	local s q dom doms fam
+	for s in $(uci -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\(mtkqos_[A-Za-z0-9_]*\)=.*/\1/p'); do
+		uci -q delete "dhcp.$s"
+	done
+
+	for q in 0 1 2 3 4 5 6 7; do
+		doms=$(awk -v q="$q" '$1==q {print $2}' "$DOMAINS" 2>/dev/null | sort -u)
+		[ -n "$doms" ] || continue
+		for fam in 4 6; do
+			local sec="mtkqos_q${q}_v${fam}"
+			local setname="mq_d${fam}_q${q}"
+			uci -q set "dhcp.$sec=ipset"
+			uci -q set "dhcp.$sec.table_family=inet"
+			uci -q set "dhcp.$sec.table=$TABLE"
+			uci -q set "dhcp.$sec.family=$fam"
+			uci -q add_list "dhcp.$sec.name=$setname"
+			for dom in $doms; do
+				uci -q add_list "dhcp.$sec.domain=$dom"
+			done
+		done
+	done
+	uci -q commit dhcp
+	/etc/init.d/dnsmasq reload >/dev/null 2>&1 || /etc/init.d/dnsmasq restart >/dev/null 2>&1
+	log "dnsmasq nftset 配置已更新"
+}
+
+cleanup_dnsmasq() {
+	local s changed=0
+	for s in $(uci -q show dhcp 2>/dev/null | sed -n 's/^dhcp\.\(mtkqos_[A-Za-z0-9_]*\)=.*/\1/p'); do
+		uci -q delete "dhcp.$s"
+		changed=1
+	done
+	if [ "$changed" -eq 1 ]; then
+		uci -q commit dhcp
+		/etc/init.d/dnsmasq reload >/dev/null 2>&1 || true
+	fi
+}
+
+# ---------------------------------------------------------------- commands
+cmd_apply() {
+	[ -f "$CONFIG" ] || { log "缺少配置文件 $CONFIG" error; return 1; }
+	local enabled
+	enabled=$(JGET '@.global.enabled')
+	case "$enabled" in
+		false|0) cmd_stop; return 0 ;;
+	esac
+	apply_qdma || return 1
+	apply_nft || return 1
+	apply_dnsmasq
+	log "QoS 应用完成"
+	return 0
+}
+
+cmd_refresh() {
+	[ -f "$CONFIG" ] || return 1
+	local enabled
+	enabled=$(JGET '@.global.enabled')
+	case "$enabled" in false|0) return 0 ;; esac
+	refresh_nft
+}
+
+cmd_stop() {
+	"$NFT" delete table inet "$TABLE" 2>/dev/null
+	cleanup_dnsmasq
+	reset_qdma
+	log "QoS 已停止"
+	return 0
+}
+
+cmd_status() {
+	echo "config=$CONFIG"
+	echo "nft_table=$("$NFT" list table inet "$TABLE" >/dev/null 2>&1 && echo yes || echo no)"
+	echo "hook_toggle=$(cat "$HNAT/hook_toggle" 2>/dev/null)"
+	echo "qos_toggle=$(cat "$HNAT/qos_toggle" 2>/dev/null)"
+	echo "qdma_sch2=$(cat "$HNAT/qdma_sch2" 2>/dev/null)"
+	echo "qdma_sch3=$(cat "$HNAT/qdma_sch3" 2>/dev/null)"
+	echo "leases:"
+	cat "$UPNP_LEASE_FILE" 2>/dev/null
+	echo "log:"
+	tail -n 15 "$LOG" 2>/dev/null
+}
+
+case "$1" in
+	apply) cmd_apply ;;
+	refresh) cmd_refresh ;;
+	stop) cmd_stop ;;
+	status) cmd_status ;;
+	*) echo "Usage: $0 {apply|refresh|stop|status}" >&2; exit 2 ;;
+esac

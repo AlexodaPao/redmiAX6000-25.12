@@ -1,0 +1,33 @@
+#!/bin/sh
+# Watch miniupnpd lease file and refresh QoS rules when UPnP mappings change.
+
+PROG=/usr/libexec/mtk-qos
+STATE=/tmp/mtk_qos_upnp.sig
+LEASE=/var/run/miniupnpd.leases
+NFT=/usr/sbin/nft
+
+sleep 2
+i=0
+while [ ! -d /sys/kernel/debug/hnat ] && [ "$i" -lt 15 ]; do
+	sleep 2
+	i=$((i + 1))
+done
+"$PROG" apply >/dev/null 2>&1
+sig=$(cat "$LEASE" 2>/dev/null | md5sum | awk '{print $1}')
+echo "$sig" > "$STATE"
+
+while true; do
+	sig=$(cat "$LEASE" 2>/dev/null | md5sum | awk '{print $1}')
+	old=$(cat "$STATE" 2>/dev/null)
+	if [ "$sig" != "$old" ]; then
+		echo "$sig" > "$STATE"
+		if "$NFT" list table inet mtk_qos >/dev/null 2>&1; then
+			"$PROG" refresh >/dev/null 2>&1
+		else
+			"$PROG" apply >/dev/null 2>&1
+		fi
+	elif ! "$NFT" list table inet mtk_qos >/dev/null 2>&1; then
+		"$PROG" apply >/dev/null 2>&1
+	fi
+	sleep 5
+done

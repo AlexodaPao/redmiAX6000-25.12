@@ -59,4 +59,11 @@ fi
 # ---------------------------------------------------------------------------
 python3 "$GITHUB_WORKSPACE/scripts/patch-postinst.py" package/updns/Makefile
 
+# ---------------------------------------------------------------------------
+# 4) 智能流控 QoS（MTK 8 级硬件队列）自研 LuCI 应用 0.0.1
+# ---------------------------------------------------------------------------
+if [ ! -d package/luci-app-mtk-qos ]; then
+	cp -a "$GITHUB_WORKSPACE/luci-app-mtk-qos" package/luci-app-mtk-qos
+fi
+
 echo "==> diy-part1: 完成"

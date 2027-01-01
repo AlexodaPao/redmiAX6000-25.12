@@ -1,0 +1,50 @@
+{
+  "version": "0.0.1",
+  "global": {
+    "enabled": true,
+    "downloadMbps": 355,
+    "uploadMbps": 55,
+    "mode": "fq",
+    "defaultQueue": 2
+  },
+  "queues": [
+    { "id": 7, "name": "最高级", "desc": "DNS、DHCP、NTP、ICMP、SSH、路由器管理", "downMax": "", "upMax": "", "dscp": "48" },
+    { "id": 6, "name": "网络游戏/语音通话/办公软件", "desc": "主机 / PC / 手机游戏、语音视频通话、会议与办公", "downMax": "", "upMax": "", "dscp": "46,44" },
+    { "id": 5, "name": "网页相关", "desc": "网页浏览、HTTPS、搜索、IM 文本", "downMax": "", "upMax": "", "dscp": "24" },
+    { "id": 4, "name": "在线流媒体", "desc": "视频、音乐、直播、IPTV", "downMax": "", "upMax": "", "dscp": "34,32" },
+    { "id": 3, "name": "非重要网页", "desc": "非关键网页、广告统计、网页后台", "downMax": "", "upMax": "", "dscp": "10" },
+    { "id": 2, "name": "标准流量", "desc": "未分类默认流量、系统更新、云同步", "downMax": "", "upMax": "", "dscp": "0" },
+    { "id": 1, "name": "高速下载", "desc": "大文件下载、游戏 / 应用更新、网盘", "downMax": "", "upMax": "", "dscp": "8" },
+    { "id": 0, "name": "BT/P2P", "desc": "BitTorrent、DHT、uTP、迅雷、P2P", "downMax": "", "upMax": "", "dscp": "" }
+  ],
+  "ruleGroups": [
+    { "name": "游戏主机", "icon": "PS", "desc": "游戏主机联机小包优先，游戏下载走高速下载队列", "dscp": "46" },
+    { "name": "高速下载", "icon": "DL", "desc": "大文件下载、游戏更新与网盘下载", "dscp": "8" },
+    { "name": "NAS管理", "icon": "NAS", "desc": "NAS 管理页面、SSH 与文件服务", "dscp": "24" },
+    { "name": "智能家居", "icon": "IoT", "desc": "智能家居控制设备与摄像头视频", "dscp": "24" }
+  ],
+  "rules": [
+    { "group": "", "queue": 7, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "53", "upnpDesc": "" },
+    { "group": "", "queue": 7, "proto": "UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "123", "upnpDesc": "" },
+    { "group": "", "queue": 7, "proto": "TCP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "22", "upnpDesc": "" },
+    { "group": "游戏主机", "queue": 6, "proto": "UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "3690", "upnpDesc": "" },
+    { "group": "游戏主机", "queue": 6, "proto": "UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "", "upnpDesc": "EA turnl" },
+    { "group": "", "queue": 6, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "", "upnpDesc": "wechat voip" },
+    { "group": "", "queue": 4, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "bilibili.com", "dstPort": "443", "upnpDesc": "" },
+    { "group": "", "queue": 4, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "iqiyi.com", "dstPort": "443", "upnpDesc": "" },
+    { "group": "", "queue": 4, "proto": "UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "239.0.0.0/8", "dstPort": "554", "upnpDesc": "" },
+    { "group": "智能家居", "queue": 4, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "554", "upnpDesc": "" },
+    { "group": "", "queue": 3, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "doubleclick.net", "dstPort": "443", "upnpDesc": "" },
+    { "group": "", "queue": 3, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "google-analytics.com", "dstPort": "443", "upnpDesc": "" },
+    { "group": "", "queue": 3, "proto": "TCP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "update.microsoft.com", "dstPort": "443", "upnpDesc": "" },
+    { "group": "高速下载", "queue": 1, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "download.sony.cn", "dstPort": "443", "upnpDesc": "" },
+    { "group": "高速下载", "queue": 1, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "steamstatic.com", "dstPort": "443", "upnpDesc": "" },
+    { "group": "高速下载", "queue": 1, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "pan.baidu.com", "dstPort": "443", "upnpDesc": "" },
+    { "group": "", "queue": 5, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "443", "upnpDesc": "" },
+    { "group": "", "queue": 5, "proto": "TCP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "80", "upnpDesc": "" },
+    { "group": "智能家居", "queue": 5, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "1883", "upnpDesc": "" },
+    { "group": "", "queue": 0, "proto": "TCP&UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "6881", "upnpDesc": "" },
+    { "group": "", "queue": 0, "proto": "UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "51413", "upnpDesc": "" },
+    { "group": "", "queue": 0, "proto": "UDP", "srcMac": "", "srcIp": "", "srcPort": "", "dstAddr": "", "dstPort": "2710", "upnpDesc": "" }
+  ]
+}
