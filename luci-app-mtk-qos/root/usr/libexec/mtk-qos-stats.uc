@@ -58,20 +58,35 @@ function parse_entries(raw) {
 		let mi = match(line, /info2=0x([0-9a-fA-F]+)/);
 		let mp = match(line, /ppe=(\d+)/);
 		let mx = match(line, /index=(\d+)/);
+		let ms = match(line, /\|state=([A-Z]+)\|/);
 		if (!mb || !mi || !mx)
 			continue;
-		let info2 = mi[1];
-		let low = length(info2) >= 2 ? substr(info2, length(info2) - 2) : info2;
-		let qid = hex2num(low) & 0x7f;
-		let qm = map_qid(qid);
-		if (qm == null)
-			continue;
+		let state = ms ? ms[1] : '';
+		// Only BIND / FIN entries keep the real iblk2 layout (with qid).
+		// UNBIND entries reuse info_blk2 for unbind metadata (timestamp etc).
+		let trusted = (state == 'BIND' || state == 'FIN');
+		let qid = -1;
+		let id = -1;
+		let dir = '';
+		if (trusted) {
+			let info2 = mi[1];
+			let low = length(info2) >= 2 ? substr(info2, length(info2) - 2) : info2;
+			qid = hex2num(low) & 0x7f;
+			let qm = map_qid(qid);
+			if (qm != null) {
+				id = qm.id;
+				dir = qm.dir;
+			} else {
+				trusted = false;
+			}
+		}
 		push(out, {
 			key: (mp ? mp[1] : '0') + ':' + mx[1],
 			bytes: +mb[1] || 0,
 			qid: qid,
-			id: qm.id,
-			dir: qm.dir
+			id: id,
+			dir: dir,
+			trusted: trusted
 		});
 	}
 	return out;
@@ -122,8 +137,12 @@ if (length(trim(saved))) {
 				}
 			}
 			if (obj.entries) {
-				for (let k in obj.entries)
-					prev_entries[k] = obj.entries[k];
+				for (let k in obj.entries) {
+					let ent = obj.entries[k];
+					if (ent == null || length(ent) < 2)
+						continue;
+					prev_entries[k] = [+ent[0] || 0, +ent[1], length(ent) >= 3 ? +ent[2] : 1];
+				}
 			}
 			prev_t = +obj.t || 0;
 			if (obj.wanRaw)
@@ -174,29 +193,43 @@ while (true) {
 		let e = cur[i];
 		let old = prev_entries[e.key];
 		let delta = 0;
-		if (old != null) {
-			let ob = +old[0] || 0;
-			let oq = +old[1];
-			if (oq == e.qid && e.bytes >= ob) {
+		let aid = -1;
+		let adir = '';
+		if (e.trusted) {
+			let ob = old != null ? (+old[0] || 0) : 0;
+			let oq = old != null ? +old[1] : -1;
+			let otrust = old != null ? +old[2] : 0;
+			if (otrust == 1 && oq == e.qid && e.bytes >= ob)
 				delta = e.bytes - ob;
-				if (e.dir == 'up')
-					rate_up[e.id] += delta;
-				else
-					rate_down[e.id] += delta;
-			} else {
-				// slot was reused by a different flow; account full value
-				delta = e.bytes;
-			}
+			else
+				delta = e.bytes; // new flow or slot reused by a different flow
+			aid = e.id;
+			adir = e.dir;
+			new_entries[e.key] = [e.bytes, e.qid, 1];
 		} else {
-			// new flow: its bytes belong in cumulative totals, not in rate spike
-			delta = e.bytes;
+			// UNBIND / untrusted slot: info_blk2 no longer holds qid, inherit last known qid of the slot
+			let oq = old != null ? +old[1] : -1;
+			let ob = old != null ? (+old[0] || 0) : 0;
+			if (old != null && oq >= 0 && e.bytes >= ob) {
+				delta = e.bytes - ob;
+				let qm = map_qid(oq);
+				if (qm != null) {
+					aid = qm.id;
+					adir = qm.dir;
+				}
+			}
+			new_entries[e.key] = [e.bytes, oq, 0];
 		}
-		if (e.dir == 'up')
-			totals[e.id].up += delta;
-		else
-			totals[e.id].down += delta;
-		totals[e.id].total = totals[e.id].up + totals[e.id].down;
-		new_entries[e.key] = [e.bytes, e.qid];
+		if (aid >= 0 && delta > 0) {
+			if (adir == 'up') {
+				totals[aid].up += delta;
+				rate_up[aid] += delta;
+			} else {
+				totals[aid].down += delta;
+				rate_down[aid] += delta;
+			}
+			totals[aid].total = totals[aid].up + totals[aid].down;
+		}
 	}
 
 	let dt = (prev_t > 0 && now > prev_t) ? (now - prev_t) : 0;
