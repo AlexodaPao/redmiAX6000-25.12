@@ -299,7 +299,7 @@ function build_full() {
 		return { error: '未找到配置文件 ' + CFG_PATH };
 
 	if (!cfg.version)
-		cfg.version = '0.0.1';
+		cfg.version = '1.0.0';
 
 	const clients = read_clients(cfg);
 	const upnp = read_upnp(cfg, clients);
@@ -358,7 +358,7 @@ function build_full() {
 	}
 
 	return {
-		version: cfg.version || '0.0.1',
+		version: cfg.version || '1.0.0',
 		global: cfg.global || {},
 		queues: queues,
 		queueDscp: queueDscp,
@@ -484,7 +484,7 @@ const methods = {
 			if (length(cfErrs) > 0)
 				return { ok: false, error: cfErrs[0] };
 
-			cfg.version = '0.0.1';
+			cfg.version = '1.0.0';
 			if (cfg.queueDscp != null && cfg.queues != null) {
 				for (let q in cfg.queues) {
 					if (cfg.queueDscp[q.id] != null)

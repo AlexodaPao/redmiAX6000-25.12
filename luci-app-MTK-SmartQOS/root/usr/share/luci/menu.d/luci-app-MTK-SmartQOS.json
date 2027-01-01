@@ -1,13 +1,13 @@
 {
 	"admin/network/mtk-qos": {
-		"title": "智能流控 QoS",
+		"title": "MTK 智能QOS",
 		"order": 62,
 		"action": {
 			"type": "view",
 			"path": "mtk-qos/overview"
 		},
 		"depends": {
-			"acl": [ "luci-app-mtk-qos" ]
+			"acl": [ "luci-app-MTK-SmartQOS" ]
 		}
 	}
 }

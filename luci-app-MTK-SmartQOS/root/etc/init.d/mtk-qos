@@ -1,5 +1,5 @@
 #!/bin/sh /etc/rc.common
-# MTK QoS v0.0.1 service (old HNAT/QDMA layout)
+# MTK QoS v1.0.0 service (old HNAT/QDMA layout)
 
 START=95
 STOP=10

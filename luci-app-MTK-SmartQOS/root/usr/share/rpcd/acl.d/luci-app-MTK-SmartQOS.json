@@ -1,6 +1,6 @@
 {
-	"luci-app-mtk-qos": {
-		"description": "Grant access to MTK QoS status, queue configuration and classification rules",
+	"luci-app-MTK-SmartQOS": {
+		"description": "Grant access to MTK SmartQOS status, queue configuration and classification rules",
 		"read": {
 			"ubus": {
 				"luci.mtk_qos": [ "get_config", "get_status" ]

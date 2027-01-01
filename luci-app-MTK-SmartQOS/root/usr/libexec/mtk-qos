@@ -1,5 +1,5 @@
 #!/bin/sh
-# MTK 8-level hardware QoS engine v0.0.1 (old HNAT / QDMA layout)
+# MTK 8-level hardware QoS engine v1.0.0 (old HNAT / QDMA layout)
 # Reads /etc/mtk_qos/config.json, programs QDMA queues + nftables classification.
 
 CONFIG=/etc/mtk_qos/config.json

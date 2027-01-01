@@ -349,12 +349,11 @@ function heroHtml() {
 	return '<div class="mq-hero">' +
 		'<div class="mq-hero-left">' +
 			'<div class="mq-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17V9"/><path d="M8 17V5"/><path d="M12 17v-5"/><path d="M16 17V8"/><path d="M20 17V3"/><path d="M3 21h18"/></svg></div>' +
-			'<div><div class="mq-title-row"><span class="mq-title">智能流控 QoS</span><span class="mq-pill info">MTK QDMA · 8 级队列</span></div>' +
-				'<div class="mq-sub">MT7986 硬件队列优先级 · 域名 / UPnP 动态分类 · 硬件流卸载</div></div>' +
+			'<div><div class="mq-title-row"><span class="mq-title">MTK 智能QOS</span></div>' +
+				'<div class="mq-sub">使用MTK硬件QOS提供的8级优先级队列来对流量进行整流，以达到顺畅的网络体验</div></div>' +
 		'</div>' +
 		'<div class="mq-hero-actions">' +
-			'<button type="button" class="mq-master' + (running ? '' : ' off') + '" id="mq-master-toggle" aria-pressed="' + (running ? 'true' : 'false') + '" title="点击' + (running ? '关闭' : '启用') + ' QoS"><span class="mq-master-dot"></span><span id="mq-master-text">' + (running ? 'QoS 已启用' : 'QoS 已关闭') + '</span></button>' +
-			'<button type="button" class="mq-btn mq-reload-btn">重载队列</button>' +
+			'<button type="button" class="mq-master' + (running ? '' : ' off') + '" id="mq-master-toggle" aria-pressed="' + (running ? 'true' : 'false') + '" title="点击' + (running ? '关闭' : '启用') + ' QoS"><span class="mq-master-dot"></span><span id="mq-master-text">' + (running ? 'QoS 已启动' : 'QoS 已关闭') + '</span></button>' +
 			'<button type="button" class="mq-btn mq-btn-primary mq-apply-btn">保存并应用</button>' +
 		'</div>' +
 	'</div>';
@@ -441,14 +440,14 @@ function rulesPaneHtml() {
 function dynamicPaneHtml() {
 	return '<div class="mq-pane" data-pane="dynamic">' +
 		'<div class="mq-card" style="margin-bottom:14px">' +
-			'<div class="mq-card-head"><div><div class="mq-card-title">当前 UPnP 映射</div><div class="mq-card-desc">lease 到期或应用删除映射后自动释放规则</div></div><span class="mq-pill info">' + SAMPLE.upnpMappings.length + ' 条生效</span></div>' +
+			'<div class="mq-card-head"><div><div class="mq-card-title">当前 UPnP 映射</div><div class="mq-card-desc">当前已经在upnp里建立的连接</div></div><span class="mq-pill info">' + SAMPLE.upnpMappings.length + ' 条生效</span></div>' +
 			'<div class="mq-card-body">' +
 				'<div class="mq-table-wrap"><table class="mq-table"><thead><tr><th>描述</th><th>协议</th><th>外部端口</th><th>客户端</th><th>内网端口</th><th>队列</th><th>剩余</th><th>状态</th></tr></thead><tbody id="mq-upnp-mappings">' + upnpMappingRows() + '</tbody></table></div>' +
-				'<div class="mq-note warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v5"/><path d="M12 18h.01"/></svg><span>UPnP 描述由客户端填写，不保证稳定；匹配规则应可配置并保留日志。启用 miniupnpd 会实际开放端口映射，NAT1 下如只想采集描述可考虑“只记录不建 DNAT”的采集模式。</span></div>' +
+				'<div class="mq-note warn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2.5 20h19L12 3z"/><path d="M12 10v5"/><path d="M12 18h.01"/></svg><span>部分应用会在与外部连接时，申请一个upnp端口，同时会申报描述，其中端口可能会因为占用情况而变动，但是应用申请端口时的描述不会变，我们可以利用这一点，将某种描述的端口统一归纳到某个队列里来对该应用进行分流，比如说微信的语音视频通话会申请一个端口，描述会固定为wechat voip，我们可以把描述为wechat voip的端口通通设定为Q6队列，以保证微信通话的流畅性</span></div>' +
 			'</div>' +
 		'</div>' +
 		'<div class="mq-card">' +
-			'<div class="mq-card-head"><div><div class="mq-card-title">UPNP 申请</div><div class="mq-card-desc">应用申请 UPnP 端口时提交的描述、协议与端口；在此为其指定队列后即可按描述动态分类</div></div><span class="mq-pill ' + (SAMPLE.status && SAMPLE.status.upnpDaemon ? 'ok' : 'muted') + '">' + (SAMPLE.status && SAMPLE.status.upnpDaemon ? 'miniupnpd 运行中' : 'miniupnpd 未运行') + '</span></div>' +
+			'<div class="mq-card-head"><div><div class="mq-card-title">UPNP 申请</div><div class="mq-card-desc">此版块记录局域网内所有的upnp申请，某些应用因为一些原因，可能不会建立完整的upnp，从而导致对该应用无法正确划分队列等级，但该应用的申请一定会在，依然可以利用他的upnp申请来确定他建立了哪些流以及申请中的端口描述是什么，从而方便您进行定位与编写规则</div></div><span class="mq-pill ' + (SAMPLE.status && SAMPLE.status.upnpDaemon ? 'ok' : 'muted') + '">' + (SAMPLE.status && SAMPLE.status.upnpDaemon ? 'miniupnpd 运行中' : 'miniupnpd 未运行') + '</span></div>' +
 			'<div class="mq-card-body">' +
 				'<div class="mq-table-wrap"><table class="mq-table"><thead><tr><th>描述</th><th>协议</th><th>外部端口</th><th>客户端</th><th>客户端MAC</th><th>内网端口</th><th>队列</th></tr></thead><tbody id="mq-upnp-requests">' + upnpRequestRows() + '</tbody></table></div>' +
 			'</div>' +
@@ -487,7 +486,7 @@ function pageHtml() {
 		'<div class="mq-body">' +
 			overviewPaneHtml() + queuesPaneHtml() + rulesPaneHtml() + dynamicPaneHtml() + diagPaneHtml() +
 		'</div>' +
-		'<div class="mq-footer-note"><span class="mq-pill muted">v' + esc(SAMPLE.version || '0.0.1') + '</span><span>MTK QDMA 8 级硬件队列 · 规则实时下发至 nftables / HNAT / QDMA</span></div>';
+		'<div class="mq-footer-note"><span class="mq-pill muted">v' + esc(SAMPLE.version || '1.0.0') + '</span><span>MTK QDMA 8 级硬件队列 · 规则实时下发至 nftables / HNAT / QDMA</span></div>';
 }
 
 function queueHelpHtml(q) {
@@ -1294,7 +1293,7 @@ function buildConfigPayload() {
 		};
 	});
 	return {
-		version: '0.0.1',
+		version: '1.0.0',
 		global: {
 			enabled: !!SAMPLE.global.enabled,
 			downloadMbps: Number(SAMPLE.global.downloadMbps) || 0,
@@ -1320,7 +1319,7 @@ function updateSummaryDom(root) {
 	}
 	var masterText = root.querySelector('#mq-master-text');
 	if (masterText)
-		masterText.textContent = running ? 'QoS 已启用' : 'QoS 已关闭';
+		masterText.textContent = running ? 'QoS 已启动' : 'QoS 已关闭';
 	var cardStatus = root.querySelector('#mq-card-status');
 	if (cardStatus) {
 		cardStatus.className = 'mq-pill ' + (running ? 'ok' : 'muted');
@@ -1405,7 +1404,6 @@ function applyStatus(st, root) {
 
 function bindActions(root) {
 	var applyBtn = root.querySelector('.mq-apply-btn');
-	var reloadBtn = root.querySelector('.mq-reload-btn');
 	var masterBtn = root.querySelector('#mq-master-toggle');
 
 	if (masterBtn) {
@@ -1468,39 +1466,11 @@ function bindActions(root) {
 			});
 		});
 	}
-
-	if (reloadBtn) {
-		reloadBtn.addEventListener('click', function() {
-			if (reloadBtn.disabled)
-				return;
-			var orig = reloadBtn.textContent;
-			reloadBtn.disabled = true;
-			reloadBtn.textContent = '重载中…';
-			callReload().then(function(res) {
-				if (!res || res.ok !== true)
-					throw new Error((res && res.error) || '重载失败');
-				reloadBtn.textContent = '已重载';
-				setTimeout(function() {
-					reloadBtn.textContent = orig;
-					reloadBtn.disabled = false;
-				}, 1200);
-				return callGetStatus();
-			}).then(function(st) {
-				if (st)
-					applyStatus(st, root);
-			}).catch(function(err) {
-				window.alert('重载失败：' + (err && err.message ? err.message : err));
-				reloadBtn.textContent = orig;
-				reloadBtn.disabled = false;
-			});
-		});
-	}
 }
 
 var callGetConfig = rpc.declare({ object: 'luci.mtk_qos', method: 'get_config' });
 var callGetStatus = rpc.declare({ object: 'luci.mtk_qos', method: 'get_status' });
 var callApplyConfig = rpc.declare({ object: 'luci.mtk_qos', method: 'apply_config', params: ['config'] });
-var callReload = rpc.declare({ object: 'luci.mtk_qos', method: 'reload' });
 
 return view.extend({
 	load: function() {
