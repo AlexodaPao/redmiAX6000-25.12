@@ -766,6 +766,7 @@ function rulesTableHtml(mode, key, dscp) {
 		'<div>目标 IP / 地址</div><div>目标端口</div>' +
 		(isGroup ? '' : '<div>来源规则组</div>') +
 		'<div>' + termTip('UPNP描述', TIP_UPNP_DESC, 'mq-term-right') + '</div>' +
+		'<div>备注</div>' +
 		'<div></div>';
 	var rows = list.map(function(r, idx) {
 		var groupCell = isGroup ? '' : '<div class="mq-group-src">' + (r.group ? '<span class="mq-group-tag">' + esc(r.group) + '</span>' : '') + '</div>';
@@ -779,6 +780,7 @@ function rulesTableHtml(mode, key, dscp) {
 			'<input class="mq-input" data-field="dstPort" value="' + esc(r.dstPort) + '" placeholder="任意">' +
 			groupCell +
 			'<input class="mq-input" data-field="upnpDesc" value="' + esc(r.upnpDesc) + '" placeholder="如 wechat voip">' +
+			'<input class="mq-input" data-field="remark" value="' + esc(r.remark || '') + '" placeholder="备注（可选）">' +
 			'<button type="button" class="mq-rbtn-del" data-action="del-rule" aria-label="删除该规则">删除</button>' +
 		'</div>';
 	}).join('');
@@ -872,7 +874,7 @@ function openQueueRules(root, id) {
 	});
 
 	modal.querySelector('.mq-rule-add').addEventListener('click', function() {
-		SAMPLE.rules.push({ group: '', queue: q.id, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', upnpDesc: '' });
+		SAMPLE.rules.push({ group: '', queue: q.id, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', upnpDesc: '', remark: '' });
 		rerender();
 		var rws = body.querySelectorAll('.mq-rm-row:not(.mq-rm-head)');
 		if (rws.length) {
@@ -1015,7 +1017,7 @@ function openGroupRules(root, name) {
 	});
 
 	modal.querySelector('.mq-rule-add').addEventListener('click', function() {
-		SAMPLE.rules.push({ group: g.name, queue: 2, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', upnpDesc: '' });
+		SAMPLE.rules.push({ group: g.name, queue: 2, proto: 'TCP&UDP', srcMac: '', srcIp: '', srcPort: '', dstAddr: '', dstPort: '', upnpDesc: '', remark: '' });
 		rerender();
 		var rws = body.querySelectorAll('.mq-rm-row:not(.mq-rm-head)');
 		if (rws.length) {
@@ -1287,7 +1289,8 @@ function buildConfigPayload() {
 			srcPort: r.srcPort == null ? '' : String(r.srcPort),
 			dstAddr: r.dstAddr || '',
 			dstPort: r.dstPort == null ? '' : String(r.dstPort),
-			upnpDesc: r.upnpDesc || ''
+			upnpDesc: r.upnpDesc || '',
+			remark: r.remark || ''
 		};
 	});
 	return {

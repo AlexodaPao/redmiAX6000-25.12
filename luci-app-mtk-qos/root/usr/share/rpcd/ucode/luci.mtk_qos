@@ -321,7 +321,8 @@ function build_full() {
 			srcPort: r.srcPort == null ? '' : '' + r.srcPort,
 			dstAddr: r.dstAddr == null ? '' : r.dstAddr,
 			dstPort: r.dstPort == null ? '' : '' + r.dstPort,
-			upnpDesc: r.upnpDesc == null ? '' : r.upnpDesc
+			upnpDesc: r.upnpDesc == null ? '' : r.upnpDesc,
+			remark: r.remark == null ? '' : r.remark
 		});
 	}
 	const groups = [];
