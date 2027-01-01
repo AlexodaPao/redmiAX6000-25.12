@@ -7,6 +7,8 @@ HNAT=/sys/kernel/debug/hnat
 TABLE=mtk_qos
 NFT=/usr/sbin/nft
 LOG=/tmp/mtk_qos.log
+STATE=/tmp/mtk_qos.state
+STATS=/tmp/mtk_qos_stats.json
 RULES=/tmp/mtk_qos_rules.nft
 BASE=/tmp/mtk_qos_base.nft
 DOMAINS=/tmp/mtk_qos_domains.txt
@@ -583,6 +585,7 @@ cmd_apply() {
 	apply_qdma || return 1
 	apply_nft || return 1
 	apply_dnsmasq
+	echo 1 > "$STATE"
 	log "QoS 应用完成"
 	return 0
 }
@@ -596,6 +599,8 @@ cmd_refresh() {
 }
 
 cmd_stop() {
+	echo 0 > "$STATE"
+	rm -f "$STATS"
 	"$NFT" delete table inet "$TABLE" 2>/dev/null
 	cleanup_dnsmasq
 	reset_qdma

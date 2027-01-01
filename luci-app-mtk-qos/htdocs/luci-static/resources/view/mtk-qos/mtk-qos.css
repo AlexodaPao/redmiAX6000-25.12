@@ -97,9 +97,24 @@
 	border: 1px solid rgba(5, 150, 105, .28);
 	background: var(--mq-green-soft);
 	color: var(--mq-green);
+	font: inherit;
+	font-size: 13px;
 	font-weight: 600;
 	white-space: nowrap;
+	cursor: pointer;
+	transition: background .15s ease, border-color .15s ease, color .15s ease, opacity .15s ease;
 }
+
+.mq-master:hover { filter: brightness(.97); }
+.mq-master:active { transform: translateY(1px); }
+.mq-master:disabled { opacity: .7; cursor: default; }
+.mq-master:disabled:active { transform: none; }
+.mq-master.off {
+	border-color: rgba(148, 163, 184, .35);
+	background: var(--mq-slate-soft);
+	color: var(--mq-muted);
+}
+.mq-master.off .mq-master-dot { box-shadow: 0 0 0 4px rgba(148, 163, 184, .18); }
 
 .mq-master-dot {
 	width: 8px; height: 8px; border-radius: 50%;

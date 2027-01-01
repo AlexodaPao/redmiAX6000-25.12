@@ -332,7 +332,14 @@ function logLines() {
 	}).join('\n');
 }
 
+function isRunning() {
+	if (SAMPLE.status && SAMPLE.status.running !== undefined)
+		return !!SAMPLE.status.running;
+	return !!(SAMPLE.global && SAMPLE.global.enabled);
+}
+
 function heroHtml() {
+	var running = isRunning();
 	return '<div class="mq-hero">' +
 		'<div class="mq-hero-left">' +
 			'<div class="mq-hero-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17V9"/><path d="M8 17V5"/><path d="M12 17v-5"/><path d="M16 17V8"/><path d="M20 17V3"/><path d="M3 21h18"/></svg></div>' +
@@ -340,7 +347,7 @@ function heroHtml() {
 				'<div class="mq-sub">MT7986 硬件队列优先级 · 域名 / UPnP 动态分类 · 硬件流卸载</div></div>' +
 		'</div>' +
 		'<div class="mq-hero-actions">' +
-			'<span class="mq-master"><span class="mq-master-dot"></span>QoS 已启用</span>' +
+			'<button type="button" class="mq-master' + (running ? '' : ' off') + '" id="mq-master-toggle" aria-pressed="' + (running ? 'true' : 'false') + '" title="点击' + (running ? '关闭' : '启用') + ' QoS"><span class="mq-master-dot"></span><span id="mq-master-text">' + (running ? 'QoS 已启用' : 'QoS 已关闭') + '</span></button>' +
 			'<button type="button" class="mq-btn mq-reload-btn">重载队列</button>' +
 			'<button type="button" class="mq-btn mq-btn-primary mq-apply-btn">保存并应用</button>' +
 		'</div>' +
@@ -349,7 +356,7 @@ function heroHtml() {
 
 function summaryHtml() {
 	var s = SAMPLE.status || {};
-	var running = !!SAMPLE.global.enabled;
+	var running = isRunning();
 	return '<div class="mq-summary">' +
 		'<div class="mq-sum-item">' +
 			'<div class="mq-stat-label">运行状态</div>' +
@@ -382,7 +389,7 @@ function tabsHtml() {
 function overviewPaneHtml() {
 	return '<div class="mq-pane active" data-pane="overview">' +
 		'<div class="mq-card">' +
-			'<div class="mq-card-head"><div><div class="mq-card-title">队列实时状态</div><div class="mq-card-desc">各队列当前累计上传 + 下载流量与实时速率，8 级队列按 Q7 → Q0 依次优先</div></div><span class="mq-pill ok">运行中</span></div>' +
+			'<div class="mq-card-head"><div><div class="mq-card-title">队列实时状态</div><div class="mq-card-desc">各队列当前累计上传 + 下载流量与实时速率，8 级队列按 Q7 → Q0 依次优先</div></div><span class="mq-pill ' + (isRunning() ? 'ok' : 'muted') + '" id="mq-card-status">' + (isRunning() ? '运行中' : '已停止') + '</span></div>' +
 			'<div class="mq-card-body"><div class="mq-queues">' + queueRows() + '</div></div>' +
 			'<div class="mq-card-foot">当前策略：SP 严格优先 · Q7 最高 → Q0 最低 · 可在「队列与带宽」中调整带宽与队列参数</div>' +
 		'</div>' +
@@ -1105,7 +1112,21 @@ function buildConfigPayload() {
 
 function updateSummaryDom(root) {
 	var s = SAMPLE.status || {};
-	var running = !!SAMPLE.global.enabled;
+	var running = isRunning();
+	var master = root.querySelector('#mq-master-toggle');
+	if (master) {
+		master.classList.toggle('off', !running);
+		master.setAttribute('aria-pressed', running ? 'true' : 'false');
+		master.title = '点击' + (running ? '关闭' : '启用') + ' QoS';
+	}
+	var masterText = root.querySelector('#mq-master-text');
+	if (masterText)
+		masterText.textContent = running ? 'QoS 已启用' : 'QoS 已关闭';
+	var cardStatus = root.querySelector('#mq-card-status');
+	if (cardStatus) {
+		cardStatus.className = 'mq-pill ' + (running ? 'ok' : 'muted');
+		cardStatus.textContent = running ? '运行中' : '已停止';
+	}
 	var dot = root.querySelector('#mq-run-dot');
 	var txt = root.querySelector('#mq-run-text');
 	if (dot) dot.className = 'mq-run-dot ' + (running ? 'on' : 'off');
@@ -1148,8 +1169,11 @@ function refreshUpnpDom(root) {
 function applyStatus(st, root) {
 	if (!st || st.error)
 		return;
-	if (st.status)
+	if (st.status) {
 		SAMPLE.status = Object.assign(SAMPLE.status || {}, st.status);
+		if (st.status.running !== undefined)
+			SAMPLE.global.enabled = !!st.status.running;
+	}
 	if (st.queues) {
 		st.queues.forEach(function(nq) {
 			var q = (SAMPLE.queues || []).filter(function(item) { return Number(item.id) === Number(nq.id); })[0];
@@ -1175,6 +1199,36 @@ function applyStatus(st, root) {
 function bindActions(root) {
 	var applyBtn = root.querySelector('.mq-apply-btn');
 	var reloadBtn = root.querySelector('.mq-reload-btn');
+	var masterBtn = root.querySelector('#mq-master-toggle');
+
+	if (masterBtn) {
+		masterBtn.addEventListener('click', function() {
+			if (masterBtn.disabled)
+				return;
+			var target = !isRunning();
+			var prev = SAMPLE.global.enabled;
+			SAMPLE.global.enabled = target;
+			masterBtn.disabled = true;
+			var mt = root.querySelector('#mq-master-text');
+			if (mt)
+				mt.textContent = target ? '正在启用…' : '正在关闭…';
+			callApplyConfig(JSON.stringify(buildConfigPayload())).then(function(res) {
+				if (!res || res.ok !== true)
+					throw new Error((res && res.error) || '切换失败');
+				return callGetStatus();
+			}).then(function(st) {
+				if (st)
+					applyStatus(st, root);
+				masterBtn.disabled = false;
+				updateSummaryDom(root);
+			}).catch(function(err) {
+				SAMPLE.global.enabled = prev;
+				masterBtn.disabled = false;
+				updateSummaryDom(root);
+				window.alert('切换失败：' + (err && err.message ? err.message : err));
+			});
+		});
+	}
 
 	if (applyBtn) {
 		applyBtn.addEventListener('click', function() {

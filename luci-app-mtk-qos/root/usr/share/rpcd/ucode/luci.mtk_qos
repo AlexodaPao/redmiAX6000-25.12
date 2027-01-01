@@ -1,11 +1,12 @@
 'use strict';
 
-import { access, open, popen, readfile, writefile } from 'fs';
+import { access, lsdir, open, popen, readfile, writefile } from 'fs';
 
 const CFG_PATH = '/etc/mtk_qos/config.json';
 const LEASE_UPNP = '/var/run/miniupnpd.leases';
 const DHCP_LEASES = '/tmp/dhcp.leases';
-const RATE_FILE = '/tmp/mtk_qos_rate.json';
+const STATS_FILE = '/tmp/mtk_qos_stats.json';
+const STATE_FILE = '/tmp/mtk_qos.state';
 const LOG_FILE = '/tmp/mtk_qos.log';
 const HNAT_STATS = '/sys/kernel/debug/hnat/hnat_stats';
 
@@ -176,50 +177,33 @@ function fmt_bytes(b) {
 	return '0 MB';
 }
 
-function hex2num(s) {
-	let v = 0;
-	for (let i = 0; i < length(s); i++) {
-		const d = index('0123456789abcdef', lc(substr(s, i, 1)));
-		if (d < 0)
-			return 0;
-		v = v * 16 + d;
+function read_stats_cache() {
+	const raw = read_text(STATS_FILE);
+	if (!length(trim(raw)))
+		return null;
+	try {
+		return json(raw);
+	} catch (e) {
+		return null;
 	}
-	return v;
 }
 
-function read_hnat_qbytes() {
-	const qbytes = {};
-	const ids = [7, 6, 5, 4, 3, 2, 1, 0];
-	for (let id in ids)
-		qbytes[id] = 0;
-
-	const raw = read_text('/sys/kernel/debug/hnat/all_entry');
-	for (let line in split(raw, '\n')) {
-		const mb = match(line, /^bytes=(\d+)/);
-		const mi = match(line, /info2=0x([0-9a-fA-F]+)/);
-		if (!mb || !mi)
+function proc_running(name) {
+	let dirs = null;
+	try {
+		dirs = lsdir('/proc');
+	} catch (e) {
+		dirs = null;
+	}
+	if (!dirs)
+		return false;
+	for (let d in dirs) {
+		if (!match(d, /^[0-9]+$/))
 			continue;
-		const b = +mb[1] || 0;
-		const info2 = mi[1];
-		const low = length(info2) >= 2 ? substr(info2, length(info2) - 2) : info2;
-		const qid = hex2num(low) & 0x7f;
-		let id = null;
-		if (qid >= 16 && qid <= 23)
-			id = 23 - qid;
-		else if (qid >= 48 && qid <= 55)
-			id = 55 - qid;
-		if (id != null && id >= 0 && id <= 7)
-			qbytes[id] += b;
+		if (trim(read_text('/proc/' + d + '/comm')) == name)
+			return true;
 	}
-	return qbytes;
-}
-
-function read_wan_bytes(which) {
-	const raw = read_text('/sys/class/net/pppoe-wan/statistics/' + which + '_bytes');
-	if (length(trim(raw)))
-		return +trim(raw);
-	const raw2 = read_text('/sys/class/net/wan/statistics/' + which + '_bytes');
-	return +trim(raw2) || 0;
+	return false;
 }
 
 function get_status_data(cfg, clients, upnp) {
@@ -237,70 +221,43 @@ function get_status_data(cfg, clients, upnp) {
 		}
 	}
 
-	const rxB = read_wan_bytes('rx');
-	const txB = read_wan_bytes('tx');
-
-	const qbytes = read_hnat_qbytes();
-	let totalBytes = 0;
+	const cache = read_stats_cache();
+	const qdata = (cache && cache.queues) ? cache.queues : null;
 	const ids = [7, 6, 5, 4, 3, 2, 1, 0];
-	for (let id in ids)
-		totalBytes += qbytes[id] || 0;
 
-	let prev = null;
-	const prevRaw = read_text(RATE_FILE);
-	if (length(trim(prevRaw))) {
-		try {
-			prev = json(prevRaw);
-		} catch (e) {
-			prev = null;
-		}
+	let totalBytes = 0;
+	for (let id in ids) {
+		const item = qdata ? (qdata[id] || {}) : {};
+		totalBytes += +item.total || 0;
 	}
 
 	let rxMbps = 0;
 	let txMbps = 0;
-	const qrate = {};
-	for (let id in ids)
-		qrate[id] = 0;
-
-	if (prev && prev.t && now > prev.t && (now - prev.t) <= 30) {
-		const dt = now - prev.t;
-		const drx = rxB - (+prev.rx || 0);
-		const dtx = txB - (+prev.tx || 0);
-		if (drx >= 0) rxMbps = drx * 8.0 / 1000000.0 / dt;
-		if (dtx >= 0) txMbps = dtx * 8.0 / 1000000.0 / dt;
-		for (let id in ids) {
-			const old = prev.q ? (+prev.q[id] || 0) : 0;
-			const delta = (qbytes[id] || 0) - old;
-			if (delta >= 0)
-				qrate[id] = delta * 8.0 / 1000000.0 / dt;
-		}
+	if (cache && cache.wan) {
+		rxMbps = +cache.wan.rxMbps || 0;
+		txMbps = +cache.wan.txMbps || 0;
 	}
-
-	// store current sample
-	writefile(RATE_FILE, sprintf('%J', { t: now, rx: rxB, tx: txB, q: qbytes }));
 
 	const queues = [];
 	for (let id in ids) {
-		const b = qbytes[id] || 0;
+		const item = qdata ? (qdata[id] || {}) : {};
+		const b = +item.total || 0;
 		push(queues, {
 			id: id,
 			volume: fmt_bytes(b),
 			volumePct: totalBytes > 0 ? sprintf('%.2f', b * 100.0 / totalBytes) : '0',
-			rateMbps: sprintf('%.2f', qrate[id])
+			rateMbps: sprintf('%.2f', +item.rate || 0)
 		});
 	}
 
-	let upnpDaemon = false;
-	const pp = popen('pidof miniupnpd 2>/dev/null');
-	if (pp) {
-		const pidline = pp.read('line');
-		upnpDaemon = length(trim(pidline || '')) > 0;
-		pp.close();
-	}
+	const stateRaw = trim(read_text(STATE_FILE));
+	const running = length(stateRaw)
+		? (stateRaw == '1')
+		: !!(cfg.global && cfg.global.enabled);
 
 	const status = {
 		ppe: true,
-		running: !!(cfg.global && cfg.global.enabled),
+		running: running,
 		ppeConn: ppeConn,
 		ppeTotal: ppeTotal,
 		ppeEntries: ppeConn,
@@ -313,7 +270,7 @@ function get_status_data(cfg, clients, upnp) {
 		dnsIps: 0,
 		dnsDomains: 0,
 		upnpActive: length(upnp.mappings),
-		upnpDaemon: upnpDaemon
+		upnpDaemon: proc_running('miniupnpd')
 	};
 
 	const logs = [];
